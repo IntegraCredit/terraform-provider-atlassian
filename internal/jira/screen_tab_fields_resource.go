@@ -299,14 +299,14 @@ func (r *screenTabFieldsResource) apply(ctx context.Context, plan *screenTabFiel
 		current, found, err = r.readFields(ctx, screenID, tabID)
 		if err != nil {
 			diags.AddError("Error reading screen tab fields", err.Error())
-			return
+			return false
 		}
 		if !found {
 			diags.AddError(
 				"Screen tab not found",
 				fmt.Sprintf("Jira found no tab %s on screen %s after changing its fields.", tabID, screenID),
 			)
-			return
+			return false
 		}
 	}
 
