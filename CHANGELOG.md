@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.10](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.9...v0.1.10) (2026-12-02)
+
+
+### Bug Fixes
+
+* plan screen tab field moves from the order Jira lists ([9fcaf40](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/9fcaf40e039a475eea1408eb927fe1a2c7dde157))
+
 ## [0.1.9](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.8...v0.1.9) (2026-12-02)
 
 
