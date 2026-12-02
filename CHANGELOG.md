@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.9](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.8...v0.1.9) (2026-12-02)
+
+
+### Bug Fixes
+
+* don't save state when creating screen tab fields fails ([bccab2d](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/bccab2d764437c6daf2a362b973f31b83c2e8834))
+* Don't save state when creating screen tab fields fails ([75cd8ba](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/75cd8ba230141bc1df13b9705038e0a4d1b527d1))
+
 ## [0.1.8](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.7...v0.1.8) (2026-11-25)
 
 
