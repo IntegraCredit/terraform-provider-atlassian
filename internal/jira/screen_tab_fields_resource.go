@@ -77,17 +77,19 @@ func (r *screenTabFieldsResource) Schema(_ context.Context, _ resource.SchemaReq
 				},
 			},
 			"screen_id": schema.StringAttribute{
-				Description: "The ID of the screen. Changing this forces recreation of the resource.",
-				Required:    true,
+				Description: "The ID of the screen. Changing this forces recreation of the resource. " +
+					screenTabFieldsUnknownIDNote,
+				Required: true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					requiresReplaceIfKnown(),
 				},
 			},
 			"tab_id": schema.StringAttribute{
-				Description: "The ID of the screen tab. Changing this forces recreation of the resource.",
-				Required:    true,
+				Description: "The ID of the screen tab. Changing this forces recreation of the resource. " +
+					screenTabFieldsUnknownIDNote,
+				Required: true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					requiresReplaceIfKnown(),
 				},
 			},
 			"fields": schema.ListAttribute{
@@ -224,6 +226,29 @@ func (r *screenTabFieldsResource) ImportState(ctx context.Context, req resource.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("screen_id"), parts[0])...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("tab_id"), parts[1])...)
+}
+
+// screenTabFieldsUnknownIDNote describes requiresReplaceIfKnown in the screen_id and
+// tab_id descriptions.
+const screenTabFieldsUnknownIDNote = "A value that is unknown at plan time does not, such as " +
+	"`tab_id = data.atlassian_jira_screen.example.tabs[0].id` while the screen is renamed. If that value then " +
+	"names another screen or tab, Terraform stops the apply with \"Provider produced inconsistent final " +
+	"plan\" before this resource changes anything, and the next plan replaces the resource."
+
+// requiresReplaceIfKnown forces replacement when the planned value is known and differs
+// from the state. A data source read that waits for the apply, for example of the screen
+// while it is renamed, makes the value unknown although it rarely changes. Replacing then
+// would remove every field from the tab and add them back. When the value is known during
+// the apply and differs, the replacement it now requires makes Terraform stop the apply,
+// because the planned action changed.
+func requiresReplaceIfKnown() planmodifier.String {
+	return stringplanmodifier.RequiresReplaceIf(
+		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+			resp.RequiresReplace = !req.PlanValue.IsUnknown()
+		},
+		"Changing the value forces replacement, unless it is unknown at plan time.",
+		"Changing the value forces replacement, unless it is unknown at plan time.",
+	)
 }
 
 // apply makes the tab hold exactly the planned fields in the planned order, then

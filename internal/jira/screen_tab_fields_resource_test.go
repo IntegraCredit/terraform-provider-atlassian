@@ -2,6 +2,7 @@ package jira_test
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/jira"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
 )
@@ -101,4 +103,96 @@ func testAccCheckFakeTab(fake *jira.FakeScreenTabs, want ...string) resource.Tes
 		}
 		return nil
 	}
+}
+
+// TestAccScreenTabFieldsResource_unknownTabID checks that a tab_id unknown at plan
+// time, as from the atlassian_jira_screen data source while the screen changes, plans
+// an update rather than a replacement. If it then names another tab, Terraform stops
+// the apply before any change, and the next plan replaces the resource.
+func TestAccScreenTabFieldsResource_unknownTabID(t *testing.T) {
+	fake := jira.NewFakeScreenTabs(t)
+	fake.SetFields("10100", "10200", "summary")
+	fake.SetFields("10100", "10201")
+
+	t.Setenv("ATLASSIAN_URL", fake.URL())
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	const addr = "atlassian_jira_screen_tab_fields.t"
+	// Changing rev makes terraform_data's output, and so tab_id, unknown at plan time.
+	config := func(tabID string, rev int) string {
+		return fmt.Sprintf(`
+resource "terraform_data" "tab" {
+  input = { tab_id = %q, rev = %d }
+}
+
+resource "atlassian_jira_screen_tab_fields" "t" {
+  screen_id = "10100"
+  tab_id    = terraform_data.tab.output.tab_id
+  fields    = ["summary", "description"]
+}
+`, tabID, rev)
+	}
+	checkTab := func(tabID string, want ...string) resource.TestCheckFunc {
+		return func(_ *terraform.State) error {
+			if got := fake.Fields("10100", tabID); !slices.Equal(got, want) {
+				return fmt.Errorf("tab %s fields = %q, want %q", tabID, got, want)
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(_ *terraform.State) error {
+			for _, tabID := range []string{"10200", "10201"} {
+				if got := fake.Fields("10100", tabID); len(got) != 0 {
+					return fmt.Errorf("tab %s still holds %q after destroy", tabID, got)
+				}
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config("10200", 1),
+				Check:  checkTab("10200", "summary", "description"),
+			},
+			{
+				Config: config("10200", 2),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(addr, tfjsonpath.New("tab_id")),
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "tab_id", "10200"),
+					checkTab("10200", "summary", "description"),
+				),
+			},
+			{
+				Config:      config("10201", 3),
+				ExpectError: regexp.MustCompile(`changed the planned action from\s+Update to\s+DeleteThenCreate`),
+			},
+			{
+				// The stopped apply left the tab alone.
+				PreConfig: func() {
+					if got, want := fake.Fields("10100", "10200"), []string{"summary", "description"}; !slices.Equal(got, want) {
+						t.Errorf("tab 10200 fields = %q after the stopped apply, want %q", got, want)
+					}
+				},
+				Config: config("10201", 3),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "tab_id", "10201"),
+					checkTab("10200"),
+					checkTab("10201", "summary", "description"),
+				),
+			},
+		},
+	})
 }
