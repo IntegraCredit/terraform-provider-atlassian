@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_screen Data Source"
 subcategory: ""
 description: |-
-    Use this data source to look up a Jira Cloud screen by name.
+    Use this data source to look up a Jira Cloud screen by name, with its tabs.
 ---
 
 # atlassian_jira_screen (Data Source)
 
-Use this data source to look up a Jira Cloud screen by name.
+Use this data source to look up a Jira Cloud screen by name, with its tabs.
 
 ## Example Usage
 
@@ -28,3 +28,12 @@ data "atlassian_jira_screen" "example" {
 
 - `description` (String) The description of the screen.
 - `id` (String) The ID of the screen.
+- `tabs` (Attributes List) The screen's tabs in Jira's order. Jira creates every screen with one tab, so for a new screen `tabs[0].id` is that tab: use it as `tab_id` to put fields on it rather than adding a second tab with `atlassian_jira_screen_tab`. (see [below for nested schema](#nestedatt--tabs))
+
+<a id="nestedatt--tabs"></a>
+### Nested Schema for `tabs`
+
+Read-Only:
+
+- `id` (String) The ID of the tab.
+- `name` (String) The name of the tab.
