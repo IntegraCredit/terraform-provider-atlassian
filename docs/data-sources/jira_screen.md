@@ -28,7 +28,7 @@ data "atlassian_jira_screen" "example" {
 
 - `description` (String) The description of the screen.
 - `id` (String) The ID of the screen.
-- `tabs` (Attributes List) The screen's tabs in Jira's order. Jira creates every screen with one tab, so for a new screen `tabs[0].id` is that tab: use it as `tab_id` to put fields on it rather than adding a second tab with `atlassian_jira_screen_tab`. (see [below for nested schema](#nestedatt--tabs))
+- `tabs` (Attributes List) The screen's tabs in Jira's order. Jira creates every screen with one tab, so for a new screen `tabs[0].id` is that tab. Use it as `tab_id` of `atlassian_jira_screen_tab_fields` to put fields on it, rather than adding a second tab with `atlassian_jira_screen_tab`. Do not use it with `atlassian_jira_screen_tab_field`: renaming the screen makes the ID unknown at plan time, and that resource is then replaced, which removes its field and adds it back at the end of the tab. (see [below for nested schema](#nestedatt--tabs))
 
 <a id="nestedatt--tabs"></a>
 ### Nested Schema for `tabs`

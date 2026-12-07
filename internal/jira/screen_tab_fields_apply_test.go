@@ -278,6 +278,103 @@ func TestScreenTabFieldsUpdate_ReportsOrderJiraDidNotKeep(t *testing.T) {
 	}
 }
 
+// updateToTab runs Update with prior in state on tabFieldsTabID and a plan for fields on tabID.
+func updateToTab(t *testing.T, r *screenTabFieldsResource, prior []string, tabID string, fields ...string) resource.UpdateResponse {
+	t.Helper()
+	model := tabFieldsModel(fields...)
+	model.ID = types.StringValue(tabFieldsScreenID + "/" + tabID)
+	model.TabID = types.StringValue(tabID)
+	planned := tabFieldsState(t, r, model)
+	prev := tabFieldsState(t, r, tabFieldsModel(prior...))
+
+	// The framework starts the response with the prior state.
+	resp := resource.UpdateResponse{State: tfsdk.State{Schema: prev.Schema, Raw: prev.Raw.Copy()}}
+	r.Update(context.Background(), resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: planned.Schema, Raw: planned.Raw},
+		State: prev,
+	}, &resp)
+	return resp
+}
+
+// TestScreenTabFieldsUpdate_MovesToAnotherTab empties the old tab before it fills the
+// new one, because Jira allows a field on only one tab of a screen.
+func TestScreenTabFieldsUpdate_MovesToAnotherTab(t *testing.T) {
+	fake := NewFakeScreenTabs(t)
+	fake.SetFields(tabFieldsScreenID, tabFieldsTabID, "summary", "labels")
+	fake.SetFields(tabFieldsScreenID, "10201", "priority")
+	r := newTabFieldsResource(t, fake)
+
+	resp := updateToTab(t, r, []string{"summary", "labels"}, "10201", "labels", "summary")
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Update: %v", resp.Diagnostics)
+	}
+
+	if got := fake.Fields(tabFieldsScreenID, tabFieldsTabID); len(got) != 0 {
+		t.Errorf("old tab fields = %q, want none", got)
+	}
+	if got, want := fake.Fields(tabFieldsScreenID, "10201"), []string{"labels", "summary"}; !slices.Equal(got, want) {
+		t.Errorf("new tab fields = %q, want %q", got, want)
+	}
+
+	const newPrefix = "/rest/api/3/screens/10100/tabs/10201/fields"
+	wantWrites := []string{
+		"DELETE " + tabFieldsPrefix + "/summary",
+		"DELETE " + tabFieldsPrefix + "/labels",
+		"DELETE " + newPrefix + "/priority",
+		"POST " + newPrefix + " labels",
+		"POST " + newPrefix + " summary",
+	}
+	if got := fake.Writes(); !slices.Equal(got, wantWrites) {
+		t.Errorf("writes =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(wantWrites, "\n  "))
+	}
+
+	var model screenTabFieldsResourceModel
+	if diags := resp.State.Get(context.Background(), &model); diags.HasError() {
+		t.Fatalf("reading state: %v", diags)
+	}
+	if got := model.ID.ValueString(); got != "10100/10201" {
+		t.Errorf("state id = %q, want 10100/10201", got)
+	}
+	if got, want := stateFields(t, resp.State), []string{"labels", "summary"}; !slices.Equal(got, want) {
+		t.Errorf("state fields = %q, want %q", got, want)
+	}
+}
+
+// TestScreenTabFieldsUpdate_OldTabGone fills the new tab when the old one no longer exists.
+func TestScreenTabFieldsUpdate_OldTabGone(t *testing.T) {
+	fake := NewFakeScreenTabs(t)
+	fake.SetFields(tabFieldsScreenID, "10201")
+	r := newTabFieldsResource(t, fake)
+
+	resp := updateToTab(t, r, []string{"summary"}, "10201", "summary")
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Update: %v", resp.Diagnostics)
+	}
+	if got, want := fake.Fields(tabFieldsScreenID, "10201"), []string{"summary"}; !slices.Equal(got, want) {
+		t.Errorf("new tab fields = %q, want %q", got, want)
+	}
+}
+
+// TestScreenTabFieldsUpdate_NewTabMissingKeepsPriorState leaves the prior state when the
+// new tab does not exist, so the next refresh shows the old tab as Jira has it.
+func TestScreenTabFieldsUpdate_NewTabMissingKeepsPriorState(t *testing.T) {
+	fake := NewFakeScreenTabs(t)
+	fake.SetFields(tabFieldsScreenID, tabFieldsTabID, "summary")
+	r := newTabFieldsResource(t, fake)
+
+	resp := updateToTab(t, r, []string{"summary"}, "10299", "summary")
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("Update succeeded, want an error about the missing tab")
+	}
+	var model screenTabFieldsResourceModel
+	if diags := resp.State.Get(context.Background(), &model); diags.HasError() {
+		t.Fatalf("reading state: %v", diags)
+	}
+	if got := model.TabID.ValueString(); got != tabFieldsTabID {
+		t.Errorf("state tab_id = %q, want the prior %s", got, tabFieldsTabID)
+	}
+}
+
 // TestScreenTabFieldsCreate_TakesOverTab removes fields the configuration does not list.
 func TestScreenTabFieldsCreate_TakesOverTab(t *testing.T) {
 	fake := NewFakeScreenTabs(t)

@@ -15,7 +15,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
@@ -24,6 +23,7 @@ import (
 var (
 	_ resource.Resource                = &screenTabFieldsResource{}
 	_ resource.ResourceWithImportState = &screenTabFieldsResource{}
+	_ planmodifier.String              = screenTabFieldsIDModifier{}
 )
 
 // NewScreenTabFieldsResource returns a new resource that manages the ordered field list of a screen tab.
@@ -66,31 +66,28 @@ func (r *screenTabFieldsResource) Schema(_ context.Context, _ resource.SchemaReq
 			"that is not in `fields`, adds the missing ones and moves them into the listed order. " +
 			"Do not use it together with `atlassian_jira_screen_tab_field` on the same tab, or the " +
 			"two resources will undo each other's changes. Destroying it removes every listed field " +
-			"from the tab, which also happens when `screen_id` or `tab_id` changes. To keep the fields " +
-			"on a tab Terraform no longer manages, use a `removed` block with `destroy = false`.",
+			"from the tab. Changing `screen_id` or `tab_id` removes them from the old tab and puts " +
+			"`fields` on the new one, in one apply. To keep the fields on a tab Terraform no longer " +
+			"manages, use a `removed` block with `destroy = false`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The identifier of the resource, in the format `{screen_id}/{tab_id}`.",
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
+					screenTabFieldsIDModifier{},
 				},
 			},
 			"screen_id": schema.StringAttribute{
-				Description: "The ID of the screen. Changing this forces recreation of the resource. " +
-					screenTabFieldsUnknownIDNote,
+				Description: "The ID of the screen. Changing it removes the fields from the old tab, " +
+					"then puts `fields` on the new one.",
 				Required: true,
-				PlanModifiers: []planmodifier.String{
-					requiresReplaceIfKnown(),
-				},
 			},
 			"tab_id": schema.StringAttribute{
-				Description: "The ID of the screen tab. Changing this forces recreation of the resource. " +
-					screenTabFieldsUnknownIDNote,
+				Description: "The ID of the screen tab. Changing it removes the fields from the old tab, " +
+					"then puts `fields` on the new one. It can come from " +
+					"`data.atlassian_jira_screen.example.tabs[0].id`, which is unknown at plan time while " +
+					"the screen is renamed: the plan then shows an update that changes nothing in Jira.",
 				Required: true,
-				PlanModifiers: []planmodifier.String{
-					requiresReplaceIfKnown(),
-				},
 			},
 			"fields": schema.ListAttribute{
 				Description: "The IDs of the fields on the tab, in display order, for example " +
@@ -171,10 +168,20 @@ func (r *screenTabFieldsResource) Read(ctx context.Context, req resource.ReadReq
 }
 
 func (r *screenTabFieldsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan screenTabFieldsResourceModel
+	var plan, state screenTabFieldsResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Another screen or tab: do what a replacement would, and empty the old tab first,
+	// because Jira allows a field on only one tab of a screen. If a later step fails,
+	// the prior state stays, and the next refresh shows what is left on the old tab.
+	if !plan.ScreenID.Equal(state.ScreenID) || !plan.TabID.Equal(state.TabID) {
+		if !r.removeFields(ctx, state, &resp.Diagnostics) {
+			return
+		}
 	}
 
 	// Save Jira's fields even when their order does not match. An Update error does not
@@ -191,25 +198,32 @@ func (r *screenTabFieldsResource) Delete(ctx context.Context, req resource.Delet
 		return
 	}
 
+	r.removeFields(ctx, state, &resp.Diagnostics)
+}
+
+// removeFields removes the fields listed in model from its tab, and reports whether
+// it removed them all.
+func (r *screenTabFieldsResource) removeFields(ctx context.Context, model screenTabFieldsResourceModel, diags *diag.Diagnostics) bool {
 	var fields []string
-	resp.Diagnostics.Append(state.Fields.ElementsAs(ctx, &fields, false)...)
-	if resp.Diagnostics.HasError() {
-		return
+	diags.Append(model.Fields.ElementsAs(ctx, &fields, false)...)
+	if diags.HasError() {
+		return false
 	}
 
-	screenID := state.ScreenID.ValueString()
-	tabID := state.TabID.ValueString()
+	screenID := model.ScreenID.ValueString()
+	tabID := model.TabID.ValueString()
 
 	for _, fieldID := range fields {
 		// A 404 means the field, the tab or the screen is already gone, so there is nothing to remove.
 		if _, err := r.client.DeleteWithStatus(ctx, screenTabFieldPath(screenID, tabID, fieldID)); err != nil {
-			resp.Diagnostics.AddError(
+			diags.AddError(
 				"Error removing field from screen tab",
 				fmt.Sprintf("Removing field %q from screen %s tab %s: %s", fieldID, screenID, tabID, err),
 			)
-			return
+			return false
 		}
 	}
+	return true
 }
 
 func (r *screenTabFieldsResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -228,27 +242,37 @@ func (r *screenTabFieldsResource) ImportState(ctx context.Context, req resource.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("tab_id"), parts[1])...)
 }
 
-// screenTabFieldsUnknownIDNote describes requiresReplaceIfKnown in the screen_id and
-// tab_id descriptions.
-const screenTabFieldsUnknownIDNote = "A value that is unknown at plan time does not, such as " +
-	"`tab_id = data.atlassian_jira_screen.example.tabs[0].id` while the screen is renamed. If that value then " +
-	"names another screen or tab, Terraform stops the apply with \"Provider produced inconsistent final " +
-	"plan\" before this resource changes anything, and the next plan replaces the resource."
+// screenTabFieldsIDModifier plans id as {screen_id}/{tab_id}, so a new screen_id or
+// tab_id plans a new id. While either is unknown, id is unknown too. Keeping the prior
+// id instead would fail the apply when the tab changes, because the id Update writes
+// would not match the plan.
+type screenTabFieldsIDModifier struct{}
 
-// requiresReplaceIfKnown forces replacement when the planned value is known and differs
-// from the state. A data source read that waits for the apply, for example of the screen
-// while it is renamed, makes the value unknown although it rarely changes. Replacing then
-// would remove every field from the tab and add them back. When the value is known during
-// the apply and differs, the replacement it now requires makes Terraform stop the apply,
-// because the planned action changed.
-func requiresReplaceIfKnown() planmodifier.String {
-	return stringplanmodifier.RequiresReplaceIf(
-		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-			resp.RequiresReplace = !req.PlanValue.IsUnknown()
-		},
-		"Changing the value forces replacement, unless it is unknown at plan time.",
-		"Changing the value forces replacement, unless it is unknown at plan time.",
-	)
+func (m screenTabFieldsIDModifier) Description(_ context.Context) string {
+	return "The value is `{screen_id}/{tab_id}`, known once both are."
+}
+
+func (m screenTabFieldsIDModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m screenTabFieldsIDModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	// The resource is being destroyed.
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var screenID, tabID types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("screen_id"), &screenID)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("tab_id"), &tabID)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if screenID.IsNull() || screenID.IsUnknown() || tabID.IsNull() || tabID.IsUnknown() {
+		return
+	}
+
+	resp.PlanValue = types.StringValue(screenTabFieldsID(screenID.ValueString(), tabID.ValueString()))
 }
 
 // apply makes the tab hold exactly the planned fields in the planned order, then

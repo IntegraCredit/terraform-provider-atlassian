@@ -75,8 +75,9 @@ data "atlassian_jira_screen" "test" {
 }
 
 // TestIntegrationScreenDataSource_tabs puts fields on the tab Jira creates with a
-// screen, found through the data source. It checks that Jira has only that tab, and
-// that renaming the screen updates the fields resource rather than replacing it.
+// screen, found through the data source. It checks that Jira has only that tab, that
+// renaming the screen updates the fields resource rather than replacing it, and that
+// pointing it at another tab moves the fields in one apply.
 func TestIntegrationScreenDataSource_tabs(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
@@ -84,10 +85,12 @@ func TestIntegrationScreenDataSource_tabs(t *testing.T) {
 	const (
 		ds     = "data.atlassian_jira_screen.test"
 		fields = "atlassian_jira_screen_tab_fields.test"
+		second = "atlassian_jira_screen_tab.second"
 	)
-	var screenID, tabID string
+	var screenID, tabID, firstTabID string
 
-	config := func(name string) string {
+	// tabRef is the tab_id expression. extra is appended to the configuration.
+	config := func(name, tabRef, extra string) string {
 		return fmt.Sprintf(`
 resource "atlassian_jira_screen" "test" {
   name        = %q
@@ -100,11 +103,18 @@ data "atlassian_jira_screen" "test" {
 
 resource "atlassian_jira_screen_tab_fields" "test" {
   screen_id = atlassian_jira_screen.test.id
-  tab_id    = data.atlassian_jira_screen.test.tabs[0].id
+  tab_id    = %s
   fields    = ["summary", "description"]
 }
-`, name, testutil.RunID())
+%s`, name, testutil.RunID(), tabRef, extra)
 	}
+	const firstTab = "data.atlassian_jira_screen.test.tabs[0].id"
+	const secondTab = `
+resource "atlassian_jira_screen_tab" "second" {
+  screen_id = atlassian_jira_screen.test.id
+  name      = "Second"
+}
+`
 	captureIDs := func(s *terraform.State) error {
 		rs, ok := s.RootModule().Resources[fields]
 		if !ok {
@@ -112,6 +122,9 @@ resource "atlassian_jira_screen_tab_fields" "test" {
 		}
 		screenID = rs.Primary.Attributes["screen_id"]
 		tabID = rs.Primary.Attributes["tab_id"]
+		if firstTabID == "" {
+			firstTabID = tabID
+		}
 		return nil
 	}
 
@@ -120,7 +133,7 @@ resource "atlassian_jira_screen_tab_fields" "test" {
 		CheckDestroy:             testCheckScreenDestroyed,
 		Steps: []resource.TestStep{
 			{
-				Config: config(rName),
+				Config: config(rName, firstTab, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(ds, "tabs.#", "1"),
 					resource.TestCheckResourceAttrPair(fields, "tab_id", ds, "tabs.0.id"),
@@ -132,7 +145,7 @@ resource "atlassian_jira_screen_tab_fields" "test" {
 			{
 				// The rename makes the data source wait for the apply, so tab_id is
 				// unknown at plan time.
-				Config: config(rName + "-renamed"),
+				Config: config(rName+"-renamed", firstTab, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(fields, plancheck.ResourceActionUpdate),
@@ -142,6 +155,22 @@ resource "atlassian_jira_screen_tab_fields" "test" {
 					resource.TestCheckResourceAttr(ds, "name", rName+"-renamed"),
 					resource.TestCheckResourceAttrPair(fields, "tab_id", ds, "tabs.0.id"),
 					testCheckJiraScreenOnlyTab(&screenID, &tabID),
+					testCheckJiraTabFields(&screenID, &tabID, "summary", "description"),
+				),
+			},
+			{
+				// Another tab of the same screen. Jira allows a field on only one tab of
+				// a screen, so the update must empty the old tab before it fills the new one.
+				Config: config(rName+"-renamed", second+".id", secondTab),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(fields, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPair(fields, "tab_id", second, "id"),
+					captureIDs,
+					testCheckJiraTabFields(&screenID, &firstTabID),
 					testCheckJiraTabFields(&screenID, &tabID, "summary", "description"),
 				),
 			},

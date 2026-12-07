@@ -2,7 +2,6 @@ package jira_test
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -105,11 +104,11 @@ func testAccCheckFakeTab(fake *jira.FakeScreenTabs, want ...string) resource.Tes
 	}
 }
 
-// TestAccScreenTabFieldsResource_unknownTabID checks that a tab_id unknown at plan
-// time, as from the atlassian_jira_screen data source while the screen changes, plans
-// an update rather than a replacement. If it then names another tab, Terraform stops
-// the apply before any change, and the next plan replaces the resource.
-func TestAccScreenTabFieldsResource_unknownTabID(t *testing.T) {
+// TestAccScreenTabFieldsResource_changeTabID checks that a new tab_id plans an update,
+// whether it is unknown at plan time, as from the atlassian_jira_screen data source
+// while the screen is renamed, or known. An update that names another tab moves the
+// fields there in one apply.
+func TestAccScreenTabFieldsResource_changeTabID(t *testing.T) {
 	fake := jira.NewFakeScreenTabs(t)
 	fake.SetFields("10100", "10200", "summary")
 	fake.SetFields("10100", "10201")
@@ -120,7 +119,7 @@ func TestAccScreenTabFieldsResource_unknownTabID(t *testing.T) {
 
 	const addr = "atlassian_jira_screen_tab_fields.t"
 	// Changing rev makes terraform_data's output, and so tab_id, unknown at plan time.
-	config := func(tabID string, rev int) string {
+	unknownTab := func(tabID string, rev int) string {
 		return fmt.Sprintf(`
 resource "terraform_data" "tab" {
   input = { tab_id = %q, rev = %d }
@@ -141,6 +140,11 @@ resource "atlassian_jira_screen_tab_fields" "t" {
 			return nil
 		}
 	}
+	expectUpdate := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+		},
+	}
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -154,43 +158,50 @@ resource "atlassian_jira_screen_tab_fields" "t" {
 		},
 		Steps: []resource.TestStep{
 			{
-				Config: config("10200", 1),
+				Config: unknownTab("10200", 1),
 				Check:  checkTab("10200", "summary", "description"),
 			},
 			{
-				Config: config("10200", 2),
+				// Unknown at plan time, then the same tab: nothing changes in Jira.
+				PreConfig: fake.ResetWrites,
+				Config:    unknownTab("10200", 2),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectUnknownValue(addr, tfjsonpath.New("tab_id")),
+						plancheck.ExpectUnknownValue(addr, tfjsonpath.New("id")),
 						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(addr, "tab_id", "10200"),
+					resource.TestCheckResourceAttr(addr, "id", "10100/10200"),
 					checkTab("10200", "summary", "description"),
+					func(_ *terraform.State) error {
+						if got := fake.Writes(); len(got) != 0 {
+							return fmt.Errorf("writes = %q, want none", got)
+						}
+						return nil
+					},
 				),
 			},
 			{
-				Config:      config("10201", 3),
-				ExpectError: regexp.MustCompile(`changed the planned action from\s+Update to\s+DeleteThenCreate`),
-			},
-			{
-				// The stopped apply left the tab alone.
-				PreConfig: func() {
-					if got, want := fake.Fields("10100", "10200"), []string{"summary", "description"}; !slices.Equal(got, want) {
-						t.Errorf("tab 10200 fields = %q after the stopped apply, want %q", got, want)
-					}
-				},
-				Config: config("10201", 3),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace),
-					},
-				},
+				// Unknown at plan time, then another tab: the fields move in one apply.
+				Config:           unknownTab("10201", 3),
+				ConfigPlanChecks: expectUpdate,
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "id", "10100/10201"),
 					resource.TestCheckResourceAttr(addr, "tab_id", "10201"),
 					checkTab("10200"),
 					checkTab("10201", "summary", "description"),
+				),
+			},
+			{
+				// Known at plan time: the fields move back, again as an update.
+				Config:           testAccScreenTabFieldsConfig("summary", "description"),
+				ConfigPlanChecks: expectUpdate,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "id", "10100/10200"),
+					checkTab("10200", "summary", "description"),
+					checkTab("10201"),
 				),
 			},
 		},

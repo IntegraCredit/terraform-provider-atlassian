@@ -57,8 +57,11 @@ func (d *screenDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 			},
 			"tabs": schema.ListNestedAttribute{
 				Description: "The screen's tabs in Jira's order. Jira creates every screen with one tab, so for a " +
-					"new screen `tabs[0].id` is that tab: use it as `tab_id` to put fields on it rather than " +
-					"adding a second tab with `atlassian_jira_screen_tab`.",
+					"new screen `tabs[0].id` is that tab. Use it as `tab_id` of `atlassian_jira_screen_tab_fields` " +
+					"to put fields on it, rather than adding a second tab with `atlassian_jira_screen_tab`. " +
+					"Do not use it with `atlassian_jira_screen_tab_field`: renaming the screen makes the ID " +
+					"unknown at plan time, and that resource is then replaced, which removes its field and " +
+					"adds it back at the end of the tab.",
 				Computed: true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
