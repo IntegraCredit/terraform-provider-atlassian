@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.11](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.10...v0.1.11) (2026-12-07)
+
+
+### Features
+
+* list a screen's tabs in the atlassian_jira_screen data source ([3c301fe](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/3c301fed88ca883fabef6362144a5d6743022f5a))
+* list a screen's tabs in the atlassian_jira_screen data source ([3b27879](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/3b27879bd98ddd235cfa7c6f50db65381b6f6dde))
+
+
+### Bug Fixes
+
+* don't replace tab fields when the tab ID is unknown at plan time ([07d8a69](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/07d8a69efc8c802d22fafaa21e2b8fc94a67af6d))
+* move tab fields to a new tab in one update ([5b2c75a](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/5b2c75a73517c8601218aeb3b45bc50313704824))
+
 ## [0.1.10](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.9...v0.1.10) (2026-12-02)
 
 
