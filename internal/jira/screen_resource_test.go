@@ -580,6 +580,10 @@ func TestAccScreenDataSource_basic(t *testing.T) {
 				"values": screens, "isLast": true, "startAt": 0, "maxResults": 100, "total": len(screens),
 			})
 
+		case r.Method == "GET" && r.URL.Path == "/rest/api/3/screens/9001/tabs":
+			w.WriteHeader(http.StatusOK)
+			json.NewEncoder(w).Encode([]map[string]interface{}{tabJSON(90010, "Field Tab")})
+
 		case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/rest/api/3/screens/"):
 			w.WriteHeader(http.StatusNoContent)
 
@@ -612,6 +616,8 @@ data "atlassian_jira_screen" "d" {
 					resource.TestCheckResourceAttr("data.atlassian_jira_screen.d", "name", "DS Test Screen"),
 					resource.TestCheckResourceAttr("data.atlassian_jira_screen.d", "description", "DS description"),
 					resource.TestCheckResourceAttrSet("data.atlassian_jira_screen.d", "id"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_screen.d", "tabs.#", "1"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_screen.d", "tabs.0.id", "90010"),
 				),
 			},
 		},

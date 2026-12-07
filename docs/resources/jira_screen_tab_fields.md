@@ -2,21 +2,28 @@
 page_title: "atlassian_jira_screen_tab_fields Resource"
 subcategory: ""
 description: |-
-    Manages the complete, ordered list of fields on a tab of a Jira Cloud screen. This resource is authoritative for the tab: on create and update it removes every field that is not in fields, adds the missing ones and moves them into the listed order. Do not use it together with atlassian_jira_screen_tab_field on the same tab, or the two resources will undo each other's changes. Destroying it removes every listed field from the tab, which also happens when screen_id or tab_id changes. To keep the fields on a tab Terraform no longer manages, use a removed block with destroy = false.
+    Manages the complete, ordered list of fields on a tab of a Jira Cloud screen. This resource is authoritative for the tab: on create and update it removes every field that is not in fields, adds the missing ones and moves them into the listed order. Do not use it together with atlassian_jira_screen_tab_field on the same tab, or the two resources will undo each other's changes. Destroying it removes every listed field from the tab. Changing screen_id or tab_id removes them from the old tab and puts fields on the new one, in one apply. To keep the fields on a tab Terraform no longer manages, use a removed block with destroy = false.
 ---
 
 # atlassian_jira_screen_tab_fields (Resource)
 
-Manages the complete, ordered list of fields on a tab of a Jira Cloud screen. This resource is authoritative for the tab: on create and update it removes every field that is not in `fields`, adds the missing ones and moves them into the listed order. Do not use it together with `atlassian_jira_screen_tab_field` on the same tab, or the two resources will undo each other's changes. Destroying it removes every listed field from the tab, which also happens when `screen_id` or `tab_id` changes. To keep the fields on a tab Terraform no longer manages, use a `removed` block with `destroy = false`.
+Manages the complete, ordered list of fields on a tab of a Jira Cloud screen. This resource is authoritative for the tab: on create and update it removes every field that is not in `fields`, adds the missing ones and moves them into the listed order. Do not use it together with `atlassian_jira_screen_tab_field` on the same tab, or the two resources will undo each other's changes. Destroying it removes every listed field from the tab. Changing `screen_id` or `tab_id` removes them from the old tab and puts `fields` on the new one, in one apply. To keep the fields on a tab Terraform no longer manages, use a `removed` block with `destroy = false`.
 
 ## Example Usage
 
 ```terraform
+# The screen's tabs, in Jira's order.
+data "atlassian_jira_screen" "example" {
+  name = atlassian_jira_screen.example.name
+}
+
 # Owns every field on the tab, in this order. Fields not listed are removed.
 # Do not also manage this tab with atlassian_jira_screen_tab_field.
 resource "atlassian_jira_screen_tab_fields" "example" {
   screen_id = atlassian_jira_screen.example.id
-  tab_id    = atlassian_jira_screen_tab.example.id
+  # The tab Jira created with the screen. For a tab you added, use
+  # atlassian_jira_screen_tab.example.id.
+  tab_id = data.atlassian_jira_screen.example.tabs[0].id
 
   fields = [
     "summary",
@@ -49,8 +56,8 @@ resource "atlassian_jira_screen_tab_fields" "example" {
 ### Required
 
 - `fields` (List of String) The IDs of the fields on the tab, in display order, for example `summary` or `customfield_10010`. An empty list removes every field from the tab. A field can be on only one tab of a screen. To transfer a field between managed tabs on the same screen, first remove it from the source tab and apply, then add it to the destination tab and apply again. Changing both tabs in one apply can fail if Jira receives the addition before the removal, leaving the field on neither tab.
-- `screen_id` (String) The ID of the screen. Changing this forces recreation of the resource.
-- `tab_id` (String) The ID of the screen tab. Changing this forces recreation of the resource.
+- `screen_id` (String) The ID of the screen. Changing it removes the fields from the old tab, then puts `fields` on the new one.
+- `tab_id` (String) The ID of the screen tab. Changing it removes the fields from the old tab, then puts `fields` on the new one. It can come from `data.atlassian_jira_screen.example.tabs[0].id`, which is unknown at plan time while the screen is renamed: the plan then shows an update that changes nothing in Jira.
 
 ### Read-Only
 
