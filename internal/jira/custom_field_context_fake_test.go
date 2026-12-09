@@ -16,8 +16,9 @@ import (
 // endpoints from memory. Fields exist only once AddField seeds them. Like Jira, a field
 // can have only one global context, a global context cannot be deleted or limited to
 // projects, a project can be in only one context of a field, and option values are
-// unique within a context. It is exported so the acceptance tests in package jira_test
-// can use it too.
+// unique within a context. A request adds, updates or moves at most 1,000 options, and
+// an option with second-level options cannot be deleted. It is exported so the
+// acceptance tests in package jira_test can use it too.
 type FakeCustomFieldContexts struct {
 	t      testing.TB
 	server *httptest.Server
@@ -29,6 +30,10 @@ type FakeCustomFieldContexts struct {
 	writes      []string
 	ignoreMoves bool
 }
+
+// fakeMaxOptionsPerRequest is Jira's limit on the options one request adds, updates or
+// moves.
+const fakeMaxOptionsPerRequest = 1000
 
 type fakeFieldContext struct {
 	FieldID     string
@@ -536,13 +541,19 @@ func (f *FakeCustomFieldContexts) listOptions(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	// Like Jira, list the first-level options, then the second-level ones.
 	values := []map[string]any{}
-	for _, o := range c.Options {
-		v := map[string]any{"id": o.ID, "value": o.Value, "disabled": o.Disabled}
-		if o.Parent != "" {
-			v["optionId"] = o.Parent
+	for _, secondLevel := range []bool{false, true} {
+		for _, o := range c.Options {
+			if (o.Parent != "") != secondLevel {
+				continue
+			}
+			v := map[string]any{"id": o.ID, "value": o.Value, "disabled": o.Disabled}
+			if o.Parent != "" {
+				v["optionId"] = o.Parent
+			}
+			values = append(values, v)
 		}
-		values = append(values, v)
 	}
 	writeFakeContextPage(w, startAt, maxResults, values)
 }
@@ -564,6 +575,10 @@ func (f *FakeCustomFieldContexts) createOptions(w http.ResponseWriter, fieldID, 
 	}
 	if err := json.Unmarshal(body, &req); err != nil || len(req.Options) == 0 {
 		http.Error(w, "options are required", http.StatusBadRequest)
+		return
+	}
+	if len(req.Options) > fakeMaxOptionsPerRequest {
+		http.Error(w, `{"errorMessages":["The options field must contain no more than 1,000 items."]}`, http.StatusBadRequest)
 		return
 	}
 	var created []map[string]any
@@ -596,6 +611,10 @@ func (f *FakeCustomFieldContexts) updateOptions(w http.ResponseWriter, fieldID, 
 		http.Error(w, "options are required", http.StatusBadRequest)
 		return
 	}
+	if len(req.Options) > fakeMaxOptionsPerRequest {
+		http.Error(w, `{"errorMessages":["The options field must contain no more than 1,000 items."]}`, http.StatusBadRequest)
+		return
+	}
 	for _, o := range req.Options {
 		i := slices.IndexFunc(c.Options, func(e FakeFieldOption) bool { return e.ID == o.ID })
 		if i < 0 || o.Value == "" || o.Disabled == nil {
@@ -622,6 +641,10 @@ func (f *FakeCustomFieldContexts) moveOptions(w http.ResponseWriter, fieldID, co
 	if err := json.Unmarshal(body, &req); err != nil || len(req.IDs) == 0 ||
 		(req.Position == "") == (req.After == "") || (req.Position != "" && req.Position != "First" && req.Position != "Last") {
 		http.Error(w, "customFieldOptionIds and exactly one of position (First or Last) or after are required", http.StatusBadRequest)
+		return
+	}
+	if len(req.IDs) > fakeMaxOptionsPerRequest {
+		http.Error(w, `{"errorMessages":["The custom field option IDs list must contain no more than 1,000 items."]}`, http.StatusBadRequest)
 		return
 	}
 	var moved []FakeFieldOption
@@ -665,7 +688,10 @@ func (f *FakeCustomFieldContexts) deleteOption(w http.ResponseWriter, fieldID, c
 		http.Error(w, "no such option", http.StatusNotFound)
 		return
 	}
-	// Deleting an option deletes its cascading children too.
-	c.Options = slices.DeleteFunc(c.Options, func(e FakeFieldOption) bool { return e.ID == optionID || e.Parent == optionID })
+	if slices.ContainsFunc(c.Options, func(e FakeFieldOption) bool { return e.Parent == optionID }) {
+		http.Error(w, `{"errorMessages":["The option can't be deleted, it contains cascading options. Delete the cascading options first."]}`, http.StatusBadRequest)
+		return
+	}
+	c.Options = slices.Delete(c.Options, i, i+1)
 	w.WriteHeader(http.StatusNoContent)
 }

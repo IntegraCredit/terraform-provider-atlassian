@@ -99,10 +99,13 @@ func TestAccCustomFieldContextResource_basic(t *testing.T) {
 // its description. A second step drops the lookup and the import block, then renames
 // the context: the data source finds the context by name, so it must go first. A plan
 // that limits the global context to projects fails, and destroying it leaves it in
-// Jira, as Jira refuses both.
+// Jira, as Jira refuses both. A new field_id with projects is allowed: it replaces the
+// global context with a project context on the other field.
 func TestAccCustomFieldContextResource_adoptDefault(t *testing.T) {
 	fake := useFakeContexts(t)
 	defaultID := fake.AddField(testContextFieldID, "Size")
+	const otherFieldID = "customfield_10101"
+	otherDefaultID := fake.AddField(otherFieldID, "Effort")
 
 	const addr = "atlassian_jira_custom_field_context.t"
 
@@ -126,7 +129,12 @@ resource "atlassian_jira_custom_field_context" "t" {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckFakeContext(fake, defaultID, "Size: all projects"),
+		CheckDestroy: func(s *terraform.State) error {
+			if got := fake.ContextIDs(otherFieldID); !slices.Equal(got, []string{otherDefaultID}) {
+				return fmt.Errorf("contexts of %s after destroy = %q, want only the default %s", otherFieldID, got, otherDefaultID)
+			}
+			return testAccCheckFakeContext(fake, defaultID, "Size: all projects")(s)
+		},
 		Steps: []resource.TestStep{
 			{
 				Config: adopt,
@@ -149,6 +157,25 @@ resource "atlassian_jira_custom_field_context" "t" {
 				Config:      testAccCustomFieldContextConfig("Size: all projects", `["10001"]`, `[]`),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`Global context cannot be limited to projects`),
+			},
+			{
+				Config: fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context" "t" {
+  field_id    = %q
+  name        = "Effort: DEV"
+  project_ids = ["10001"]
+}
+`, otherFieldID),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "field_id", otherFieldID),
+					resource.TestCheckTypeSetElemAttr(addr, "project_ids.*", "10001"),
+					testAccCheckFakeContext(fake, defaultID, "Size: all projects"),
+				),
 			},
 		},
 	})

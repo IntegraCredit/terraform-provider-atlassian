@@ -169,14 +169,37 @@ func readCustomFieldContext(ctx context.Context, client *atlassian.Client, field
 // order. A cascading select's second-level options are left out. found is false when
 // the field or the context does not exist.
 func readCustomFieldContextOptions(ctx context.Context, client *atlassian.Client, fieldID, contextID string) ([]customFieldContextOptionAPIResponse, bool, error) {
-	options, statusCode, err := readCustomFieldContextOptionsWithStatus(ctx, client, fieldID, contextID)
-	return options, statusCode != http.StatusNotFound, err
+	options, _, found, err := readCustomFieldContextOptionTree(ctx, client, fieldID, contextID)
+	return options, found, err
+}
+
+// readCustomFieldContextOptionTree is readCustomFieldContextOptions that also returns the
+// IDs of a cascading select's second-level options, keyed by the ID of their first-level
+// option. Jira deletes an option only once it has no second-level options.
+func readCustomFieldContextOptionTree(ctx context.Context, client *atlassian.Client, fieldID, contextID string) ([]customFieldContextOptionAPIResponse, map[string][]string, bool, error) {
+	all, statusCode, err := readAllCustomFieldContextOptions(ctx, client, fieldID, contextID)
+	if err != nil || statusCode == http.StatusNotFound {
+		return nil, nil, statusCode != http.StatusNotFound, err
+	}
+	options, children := splitCustomFieldContextOptions(all)
+	return options, children, true, nil
 }
 
 // readCustomFieldContextOptionsWithStatus is readCustomFieldContextOptions with the
 // status of the first request, so a caller can tell a field type without options
 // (400) from a missing context (404).
 func readCustomFieldContextOptionsWithStatus(ctx context.Context, client *atlassian.Client, fieldID, contextID string) ([]customFieldContextOptionAPIResponse, int, error) {
+	all, statusCode, err := readAllCustomFieldContextOptions(ctx, client, fieldID, contextID)
+	if err != nil || statusCode == http.StatusNotFound {
+		return nil, statusCode, err
+	}
+	options, _ := splitCustomFieldContextOptions(all)
+	return options, statusCode, nil
+}
+
+// readAllCustomFieldContextOptions returns every option of a context as Jira lists them,
+// second-level options included, with the status of the first request.
+func readAllCustomFieldContextOptions(ctx context.Context, client *atlassian.Client, fieldID, contextID string) ([]customFieldContextOptionAPIResponse, int, error) {
 	raw, statusCode, err := client.GetAllPagesWithStatus(ctx, customFieldContextOptionsPath(fieldID, contextID))
 	if err != nil || statusCode == http.StatusNotFound {
 		return nil, statusCode, err
@@ -188,12 +211,24 @@ func readCustomFieldContextOptionsWithStatus(ctx context.Context, client *atlass
 		if err := json.Unmarshal(item, &o); err != nil {
 			return nil, statusCode, fmt.Errorf("parsing custom field option: %w", err)
 		}
+		options = append(options, o)
+	}
+	return options, statusCode, nil
+}
+
+// splitCustomFieldContextOptions returns the first-level options in their order, and the
+// IDs of the second-level options keyed by the ID of their first-level option.
+func splitCustomFieldContextOptions(all []customFieldContextOptionAPIResponse) ([]customFieldContextOptionAPIResponse, map[string][]string) {
+	options := make([]customFieldContextOptionAPIResponse, 0, len(all))
+	children := map[string][]string{}
+	for _, o := range all {
 		if o.OptionID != "" {
+			children[o.OptionID] = append(children[o.OptionID], o.ID)
 			continue
 		}
 		options = append(options, o)
 	}
-	return options, statusCode, nil
+	return options, children
 }
 
 // stringSet builds a set of strings for state.

@@ -1,8 +1,11 @@
 package jira_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -291,6 +294,109 @@ data "atlassian_jira_custom_field_context" "after" {
 				ResourceName:      addr,
 				ImportState:       true,
 				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestIntegrationCustomFieldContextOptionsResource_cascading removes a first-level option
+// of a cascading select that has a second-level option. Jira deletes an option only once
+// it has no second-level options, so the resource deletes those first, on update and on
+// destroy. Second-level options of the options it keeps stay.
+func TestIntegrationCustomFieldContextOptionsResource_cascading(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
+
+	const addr = "atlassian_jira_custom_field_context_options.test"
+	options := func(list string) string {
+		return fmt.Sprintf(`
+resource "atlassian_jira_custom_field" "test" {
+  name         = %q
+  description  = "Integration test cascading select field (run %s)"
+  type         = "com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect"
+  searcher_key = "com.atlassian.jira.plugin.system.customfieldtypes:cascadingselectsearcher"
+}
+
+data "atlassian_jira_custom_field_context" "default" {
+  field_id = atlassian_jira_custom_field.test.id
+  name     = "Default field context for %s"
+}
+
+resource "atlassian_jira_custom_field_context_options" "test" {
+  field_id   = atlassian_jira_custom_field.test.id
+  context_id = data.atlassian_jira_custom_field_context.default.context_id
+  options    = %s
+}
+`, rName, testutil.RunID(), rName, list)
+	}
+
+	var optionsPath, eastID, westID string
+	type option struct {
+		ID       string `json:"id,omitempty"`
+		Value    string `json:"value"`
+		Disabled bool   `json:"disabled"`
+		OptionID string `json:"optionId,omitempty"`
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckCustomFieldDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: options(`[{ value = "East" }, { value = "West" }]`),
+				Check: func(s *terraform.State) error {
+					rs, ok := s.RootModule().Resources[addr]
+					if !ok {
+						return fmt.Errorf("%s not in state", addr)
+					}
+					attrs := rs.Primary.Attributes
+					optionsPath = fmt.Sprintf("/rest/api/3/field/%s/context/%s/option", attrs["field_id"], attrs["context_id"])
+					eastID, westID = attrs["option_ids.East"], attrs["option_ids.West"]
+					if eastID == "" || westID == "" {
+						return fmt.Errorf("option_ids = East %q, West %q, want both", eastID, westID)
+					}
+					return nil
+				},
+			},
+			{
+				PreConfig: func() {
+					children := []option{{Value: "New York", OptionID: eastID}, {Value: "California", OptionID: westID}}
+					if err := client.Post(context.Background(), optionsPath, map[string]any{"options": children}, nil); err != nil {
+						t.Fatalf("adding second-level options: %s", err)
+					}
+				},
+				Config: options(`[{ value = "West" }]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "options.#", "1"),
+					resource.TestCheckResourceAttr(addr, "options.0.value", "West"),
+					func(_ *terraform.State) error {
+						raw, err := client.GetAllPages(context.Background(), optionsPath)
+						if err != nil {
+							return err
+						}
+						var got []string
+						for _, item := range raw {
+							var o option
+							if err := json.Unmarshal(item, &o); err != nil {
+								return err
+							}
+							got = append(got, o.Value)
+						}
+						if want := []string{"West", "California"}; !slices.Equal(got, want) {
+							return fmt.Errorf("options in Jira = %q, want %q", got, want)
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})

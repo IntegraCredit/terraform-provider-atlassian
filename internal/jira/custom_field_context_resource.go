@@ -352,11 +352,20 @@ func (r *customFieldContextResource) Delete(ctx context.Context, req resource.De
 	}
 }
 
-// ModifyPlan stops a plan that adds projects to a global context. Jira refuses that,
-// and the apply would fail after other resources had already changed.
+// ModifyPlan stops a plan that adds projects to a global context in place. Jira refuses
+// that, and the apply would fail after other resources had already changed.
 func (r *customFieldContextResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Creating or destroying the resource.
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	// A new field_id replaces the context. The new context goes on the other field, so
+	// the old context being global does not matter.
+	var stateField, planField types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("field_id"), &stateField)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("field_id"), &planField)...)
+	if resp.Diagnostics.HasError() || !planField.Equal(stateField) {
 		return
 	}
 

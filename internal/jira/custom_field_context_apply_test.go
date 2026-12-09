@@ -2,6 +2,7 @@ package jira
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -251,6 +252,90 @@ func TestCustomFieldContextOptionsApply_leavesCascadingChildren(t *testing.T) {
 	}
 }
 
+// Jira deletes an option only once it has no second-level options.
+func TestCustomFieldContextOptionsApply_deletesSecondLevelFirst(t *testing.T) {
+	fake := NewFakeCustomFieldContexts(t)
+	contextID := fake.AddField(ctxTestFieldID, "Region")
+	fake.SetOptions(contextID,
+		FakeFieldOption{ID: "1", Value: "East"},
+		FakeFieldOption{ID: "2", Value: "NY", Parent: "1"},
+		FakeFieldOption{ID: "3", Value: "West"},
+	)
+
+	ok, diags := applyOptions(t, fake, optionsModel(contextID, "West"))
+	if !ok || diags.HasError() {
+		t.Fatalf("apply: ok=%v diags=%v", ok, diags)
+	}
+	if got, want := writeKinds(fake.Writes()), []string{"DELETE 2", "DELETE 1"}; !slices.Equal(got, want) {
+		t.Errorf("writes = %q, want %q", got, want)
+	}
+	if got, want := fake.OptionValues(contextID), []string{"West"}; !slices.Equal(got, want) {
+		t.Errorf("options = %q, want %q", got, want)
+	}
+}
+
+// numberedOptions returns n option values in order, each with suffix.
+func numberedOptions(n int, suffix string) []string {
+	values := make([]string, 0, n)
+	for i := range n {
+		values = append(values, fmt.Sprintf("Option %04d%s", i, suffix))
+	}
+	return values
+}
+
+// Jira adds at most 1,000 options per request.
+func TestCustomFieldContextOptionsApply_addsInBatches(t *testing.T) {
+	fake := NewFakeCustomFieldContexts(t)
+	contextID := fake.AddField(ctxTestFieldID, "Size")
+
+	values := numberedOptions(1001, "")
+	ok, diags := applyOptions(t, fake, optionsModel(contextID, values...))
+	if !ok || diags.HasError() {
+		t.Fatalf("apply: ok=%v diags=%v", ok, diags)
+	}
+	if got, want := writeKinds(fake.Writes()), []string{"POST option", "POST option"}; !slices.Equal(got, want) {
+		t.Errorf("writes = %q, want %q", got, want)
+	}
+	if got := fake.OptionValues(contextID); !slices.Equal(got, values) {
+		t.Errorf("context has %d options in another order, want the %d planned", len(got), len(values))
+	}
+}
+
+// Jira updates and moves at most 1,000 options per request. The second move goes after
+// the last option of the first.
+func TestCustomFieldContextOptionsApply_updatesAndMovesInBatches(t *testing.T) {
+	fake := NewFakeCustomFieldContexts(t)
+	contextID := fake.AddField(ctxTestFieldID, "Size")
+	fake.SetOptions(contextID, fakeOptions(numberedOptions(1001, "")...)...)
+	before := fake.Options(contextID)
+
+	desired := numberedOptions(1001, "!")
+	slices.Reverse(desired)
+	ok, diags := applyOptions(t, fake, optionsModel(contextID, desired...))
+	if !ok || diags.HasError() {
+		t.Fatalf("apply: ok=%v diags=%v", ok, diags)
+	}
+	writes := fake.Writes()
+	if got, want := writeKinds(writes), []string{"PUT option", "PUT option", "PUT move", "PUT move"}; !slices.Equal(got, want) {
+		t.Fatalf("writes = %q, want %q", got, want)
+	}
+	if !strings.Contains(writes[2], `"position":"First"`) || strings.Contains(writes[2], `"after"`) {
+		t.Errorf("first move = %.120s..., want position First", writes[2])
+	}
+	// The first move puts options 1000 down to 1 at the top, so the second goes after option 1.
+	if want := fmt.Sprintf(`"after":"%s"`, before[1].ID); !strings.Contains(writes[3], want) {
+		t.Errorf("second move = %s, want %s", writes[3], want)
+	}
+
+	want := make([]string, 0, len(desired))
+	for _, v := range desired {
+		want = append(want, strings.TrimSuffix(v, "!")+" (disabled)")
+	}
+	if got := fake.OptionValues(contextID); !slices.Equal(got, want) {
+		t.Errorf("context options differ from the %d planned, disabled and reversed", len(want))
+	}
+}
+
 func TestCustomFieldContextOptionsDelete_onlyListedOptions(t *testing.T) {
 	fake := NewFakeCustomFieldContexts(t)
 	contextID := fake.AddField(ctxTestFieldID, "Size")
@@ -262,6 +347,28 @@ func TestCustomFieldContextOptionsDelete_onlyListedOptions(t *testing.T) {
 		t.Fatalf("deleteOptions: diags=%v", diags)
 	}
 	if got, want := fake.OptionValues(contextID), []string{"B"}; !slices.Equal(got, want) {
+		t.Errorf("options = %q, want %q", got, want)
+	}
+}
+
+func TestCustomFieldContextOptionsDelete_deletesSecondLevelFirst(t *testing.T) {
+	fake := NewFakeCustomFieldContexts(t)
+	contextID := fake.AddField(ctxTestFieldID, "Region")
+	fake.SetOptions(contextID,
+		FakeFieldOption{ID: "1", Value: "East"},
+		FakeFieldOption{ID: "2", Value: "NY", Parent: "1"},
+		FakeFieldOption{ID: "3", Value: "West"},
+	)
+
+	r := &customFieldContextOptionsResource{client: newCtxTestClient(t, fake)}
+	var diags diag.Diagnostics
+	if !r.deleteOptions(context.Background(), *optionsModel(contextID, "East"), &diags) || diags.HasError() {
+		t.Fatalf("deleteOptions: diags=%v", diags)
+	}
+	if got, want := writeKinds(fake.Writes()), []string{"DELETE 2", "DELETE 1"}; !slices.Equal(got, want) {
+		t.Errorf("writes = %q, want %q", got, want)
+	}
+	if got, want := fake.OptionValues(contextID), []string{"West"}; !slices.Equal(got, want) {
 		t.Errorf("options = %q, want %q", got, want)
 	}
 }

@@ -68,11 +68,17 @@ type customFieldContextOptionsWriteRequest struct {
 }
 
 // customFieldContextOptionsMoveRequest is the body of PUT .../option/move. The listed
-// options end up in the listed order, starting at Position.
+// options end up in the listed order, starting at Position or right after the option
+// After names. A request sets exactly one of the two.
 type customFieldContextOptionsMoveRequest struct {
 	CustomFieldOptionIDs []string `json:"customFieldOptionIds"`
-	Position             string   `json:"position"`
+	Position             string   `json:"position,omitempty"`
+	After                string   `json:"after,omitempty"`
 }
+
+// customFieldContextOptionsBatch is the most options Jira takes in one request that
+// adds, updates or moves options.
+const customFieldContextOptionsBatch = 1000
 
 func (r *customFieldContextOptionsResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_jira_custom_field_context_options"
@@ -86,8 +92,10 @@ func (r *customFieldContextOptionsResource) Schema(_ context.Context, _ resource
 			"ones and puts them in the listed order. Options are matched by `value`, so changing a value deletes " +
 			"the option and adds a new one. Deleting an option removes it from every issue that has it selected. " +
 			"To retire an option and keep it on those issues, set `disabled = true` instead. A cascading select's " +
-			"second-level options are not managed. Destroying this resource deletes every listed option. To keep " +
-			"the options of a context Terraform no longer manages, use a `removed` block with `destroy = false`.",
+			"second-level options are not managed, but deleting a first-level option also deletes its " +
+			"second-level options, because Jira requires that. Destroying this resource deletes every listed " +
+			"option. To keep the options of a context Terraform no longer manages, use a `removed` block with " +
+			"`destroy = false`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The identifier of the resource, in the format `{field_id}/{context_id}`.",
@@ -289,7 +297,7 @@ func (r *customFieldContextOptionsResource) deleteOptions(ctx context.Context, m
 	fieldID := model.FieldID.ValueString()
 	contextID := model.ContextID.ValueString()
 
-	current, found, err := readCustomFieldContextOptions(ctx, r.client, fieldID, contextID)
+	current, children, found, err := readCustomFieldContextOptionTree(ctx, r.client, fieldID, contextID)
 	if err != nil {
 		diags.AddError("Error reading custom field options", err.Error())
 		return false
@@ -303,14 +311,34 @@ func (r *customFieldContextOptionsResource) deleteOptions(ctx context.Context, m
 		if !slices.Contains(listed, o.Value) {
 			continue
 		}
-		// A 404 means the option is already gone.
-		if _, err := r.client.DeleteWithStatus(ctx, customFieldContextOptionsPath(fieldID, contextID)+"/"+atlassian.PathEscape(o.ID)); err != nil {
+		if !r.deleteOption(ctx, fieldID, contextID, o, children[o.ID], diags) {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteOption deletes a first-level option. Jira refuses to delete an option that still
+// has second-level options, so it deletes those first. A 404 means an option is already
+// gone.
+func (r *customFieldContextOptionsResource) deleteOption(ctx context.Context, fieldID, contextID string, option customFieldContextOptionAPIResponse, children []string, diags *diag.Diagnostics) bool {
+	optionsPath := customFieldContextOptionsPath(fieldID, contextID)
+	for _, childID := range children {
+		if _, err := r.client.DeleteWithStatus(ctx, optionsPath+"/"+atlassian.PathEscape(childID)); err != nil {
 			diags.AddError(
 				"Error deleting custom field option",
-				fmt.Sprintf("Deleting option %q (%s) of field %s context %s: %s", o.Value, o.ID, fieldID, contextID, err),
+				fmt.Sprintf("Deleting second-level option %s of option %q (%s) of field %s context %s: %s",
+					childID, option.Value, option.ID, fieldID, contextID, err),
 			)
 			return false
 		}
+	}
+	if _, err := r.client.DeleteWithStatus(ctx, optionsPath+"/"+atlassian.PathEscape(option.ID)); err != nil {
+		diags.AddError(
+			"Error deleting custom field option",
+			fmt.Sprintf("Deleting option %q (%s) of field %s context %s: %s", option.Value, option.ID, fieldID, contextID, err),
+		)
+		return false
 	}
 	return true
 }
@@ -318,9 +346,10 @@ func (r *customFieldContextOptionsResource) deleteOptions(ctx context.Context, m
 // apply makes the context hold exactly the planned options in the planned order, then
 // writes what Jira reports into plan. It deletes the options that are not planned, sets
 // `disabled` on the ones that differ, adds the missing ones, then moves all of them into
-// order with one request. It returns true when plan holds the options Jira reports,
-// which is also the case when they do not match the configuration and diags holds that
-// error. The caller decides whether to save plan as state.
+// order. Jira takes at most 1,000 options per request, so each step sends them in batches
+// of that size. It returns true when plan holds the options Jira reports, which is also
+// the case when they do not match the configuration and diags holds that error. The
+// caller decides whether to save plan as state.
 func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *customFieldContextOptionsResourceModel, diags *diag.Diagnostics) bool {
 	var desired []customFieldContextOptionModel
 	diags.Append(plan.Options.ElementsAs(ctx, &desired, false)...)
@@ -332,7 +361,7 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 	contextID := plan.ContextID.ValueString()
 	optionsPath := customFieldContextOptionsPath(fieldID, contextID)
 
-	current, ok := r.readForApply(ctx, fieldID, contextID, diags)
+	current, children, ok := r.readForApply(ctx, fieldID, contextID, diags)
 	if !ok {
 		return false
 	}
@@ -347,11 +376,7 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 	for _, o := range current {
 		want, keep := wanted[o.Value]
 		if !keep {
-			if _, err := r.client.DeleteWithStatus(ctx, optionsPath+"/"+atlassian.PathEscape(o.ID)); err != nil {
-				diags.AddError(
-					"Error deleting custom field option",
-					fmt.Sprintf("Deleting option %q (%s) of field %s context %s: %s", o.Value, o.ID, fieldID, contextID, err),
-				)
+			if !r.deleteOption(ctx, fieldID, contextID, o, children[o.ID], diags) {
 				return false
 			}
 			continue
@@ -366,8 +391,8 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 		}
 	}
 
-	if len(updates) > 0 {
-		if err := r.client.Put(ctx, optionsPath, customFieldContextOptionsWriteRequest{Options: updates}, nil); err != nil {
+	for batch := range slices.Chunk(updates, customFieldContextOptionsBatch) {
+		if err := r.client.Put(ctx, optionsPath, customFieldContextOptionsWriteRequest{Options: batch}, nil); err != nil {
 			diags.AddError(
 				"Error updating custom field options",
 				fmt.Sprintf("Updating options of field %s context %s: %s", fieldID, contextID, err),
@@ -386,8 +411,8 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 			Disabled: o.Disabled.ValueBool(),
 		})
 	}
-	if len(additions) > 0 {
-		if err := r.client.Post(ctx, optionsPath, customFieldContextOptionsWriteRequest{Options: additions}, nil); err != nil {
+	for batch := range slices.Chunk(additions, customFieldContextOptionsBatch) {
+		if err := r.client.Post(ctx, optionsPath, customFieldContextOptionsWriteRequest{Options: batch}, nil); err != nil {
 			diags.AddError(
 				"Error adding custom field options",
 				fmt.Sprintf("Adding options to field %s context %s: %s", fieldID, contextID, err),
@@ -401,7 +426,7 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 		desiredValues = append(desiredValues, o.Value.ValueString())
 	}
 
-	current, ok = r.readForApply(ctx, fieldID, contextID, diags)
+	current, _, ok = r.readForApply(ctx, fieldID, contextID, diags)
 	if !ok {
 		return false
 	}
@@ -419,16 +444,21 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 		for _, value := range desiredValues {
 			order = append(order, ids[value])
 		}
-		body := customFieldContextOptionsMoveRequest{CustomFieldOptionIDs: order, Position: "First"}
-		if err := r.client.Put(ctx, optionsPath+"/move", body, nil); err != nil {
-			diags.AddError(
-				"Error moving custom field options",
-				fmt.Sprintf("Ordering options of field %s context %s: %s", fieldID, contextID, err),
-			)
-			return false
+		// The first batch goes to the top, and each later batch right after the one before.
+		body := customFieldContextOptionsMoveRequest{Position: "First"}
+		for batch := range slices.Chunk(order, customFieldContextOptionsBatch) {
+			body.CustomFieldOptionIDs = batch
+			if err := r.client.Put(ctx, optionsPath+"/move", body, nil); err != nil {
+				diags.AddError(
+					"Error moving custom field options",
+					fmt.Sprintf("Ordering options of field %s context %s: %s", fieldID, contextID, err),
+				)
+				return false
+			}
+			body = customFieldContextOptionsMoveRequest{After: batch[len(batch)-1]}
 		}
 
-		current, ok = r.readForApply(ctx, fieldID, contextID, diags)
+		current, _, ok = r.readForApply(ctx, fieldID, contextID, diags)
 		if !ok {
 			return false
 		}
@@ -447,21 +477,22 @@ func (r *customFieldContextOptionsResource) apply(ctx context.Context, plan *cus
 	return true
 }
 
-// readForApply reads the context's options, and reports a missing context as an error.
-func (r *customFieldContextOptionsResource) readForApply(ctx context.Context, fieldID, contextID string, diags *diag.Diagnostics) ([]customFieldContextOptionAPIResponse, bool) {
-	current, found, err := readCustomFieldContextOptions(ctx, r.client, fieldID, contextID)
+// readForApply reads the context's options and the IDs of their second-level options,
+// and reports a missing context as an error.
+func (r *customFieldContextOptionsResource) readForApply(ctx context.Context, fieldID, contextID string, diags *diag.Diagnostics) ([]customFieldContextOptionAPIResponse, map[string][]string, bool) {
+	current, children, found, err := readCustomFieldContextOptionTree(ctx, r.client, fieldID, contextID)
 	if err != nil {
 		diags.AddError("Error reading custom field options", err.Error())
-		return nil, false
+		return nil, nil, false
 	}
 	if !found {
 		diags.AddError(
 			"Custom field context not found",
 			fmt.Sprintf("Jira found no context %s on field %s.", contextID, fieldID),
 		)
-		return nil, false
+		return nil, nil, false
 	}
-	return current, true
+	return current, children, true
 }
 
 // customFieldContextOptionsState converts Jira's options to the `options` and

@@ -75,9 +75,16 @@ func (c *Client) GetAllPages(ctx context.Context, path string) ([]json.RawMessag
 	return nil, fmt.Errorf("pagination exceeded %d pages for %s", MaxPages, path)
 }
 
+// maxPagesWithStatus is the page budget of GetAllPagesWithStatus. It reads the options
+// of custom field contexts, and Jira allows 10,000 options per field: 200 pages of 50.
+// The budget covers that with room to spare, and still stops an API that never reports
+// its last page.
+const maxPagesWithStatus = 250
+
 // GetAllPagesWithStatus is like GetAllPages but treats a 404 on the first request as
 // (nil, 404, nil) rather than an error. Callers can use this to detect when the parent
-// resource (e.g. a custom field) has been deleted out-of-band.
+// resource (e.g. a custom field) has been deleted out-of-band. It fetches up to
+// maxPagesWithStatus pages rather than MaxPages.
 func (c *Client) GetAllPagesWithStatus(ctx context.Context, path string) ([]json.RawMessage, int, error) {
 	allValues := make([]json.RawMessage, 0)
 	startAt := 0
@@ -88,7 +95,7 @@ func (c *Client) GetAllPagesWithStatus(ctx context.Context, path string) ([]json
 		separator = "&"
 	}
 
-	for pageNumber := 0; pageNumber < MaxPages; pageNumber++ {
+	for pageNumber := 0; pageNumber < maxPagesWithStatus; pageNumber++ {
 		paginatedPath := fmt.Sprintf("%s%sstartAt=%d&maxResults=%d", path, separator, startAt, maxResults)
 
 		var page PageResponse
@@ -125,7 +132,7 @@ func (c *Client) GetAllPagesWithStatus(ctx context.Context, path string) ([]json
 		}
 	}
 
-	return nil, 0, fmt.Errorf("pagination exceeded %d pages for %s", MaxPages, path)
+	return nil, 0, fmt.Errorf("pagination exceeded %d pages for %s", maxPagesWithStatus, path)
 }
 
 // CursorPageResponse is the cursor-based pagination response used by Confluence v2 APIs.
