@@ -83,6 +83,8 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_project_role` | Project role |
 | `atlassian_jira_project_role_actor` | Project role actor (user/group) |
 | `atlassian_jira_custom_field` | Custom field |
+| `atlassian_jira_custom_field_context` | Custom field context: the projects and issue types a field applies to |
+| `atlassian_jira_custom_field_context_options` | All options of a custom field context, in order |
 | `atlassian_jira_status` | Workflow status |
 | `atlassian_jira_workflow` | Workflow |
 | `atlassian_jira_workflow_scheme` | Workflow scheme |
@@ -108,6 +110,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_issue_type_scheme` | Look up an issue type scheme by name |
 | `atlassian_jira_project_role` | Look up a project role by name |
 | `atlassian_jira_custom_field` | Look up a custom field by name |
+| `atlassian_jira_custom_field_context` | Look up a custom field context by name, with its options |
 | `atlassian_jira_status` | Look up a workflow status by name |
 | `atlassian_jira_workflow` | Look up a workflow by name |
 | `atlassian_jira_workflow_scheme` | Look up a workflow scheme by name |

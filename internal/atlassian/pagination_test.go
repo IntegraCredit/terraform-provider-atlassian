@@ -379,3 +379,100 @@ func TestGetAllPagesMaxPagesExceeded(t *testing.T) {
 		t.Errorf("expected %d requests, got %d", MaxPages, requestCount.Load())
 	}
 }
+
+func TestGetAllPagesWithStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/missing":
+			http.Error(w, `{"errorMessages":["not found"]}`, http.StatusNotFound)
+			return
+		case "/bad":
+			http.Error(w, `{"errorMessages":["no options"]}`, http.StatusBadRequest)
+			return
+		}
+		resp := PageResponse{MaxResults: 1, Total: 2, IsLast: false, Values: []json.RawMessage{json.RawMessage(`{"id":"1"}`)}}
+		if r.URL.Query().Get("startAt") == "1" {
+			resp = PageResponse{StartAt: 1, MaxResults: 1, Total: 2, IsLast: true, Values: []json.RawMessage{json.RawMessage(`{"id":"2"}`)}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp) //nolint:errcheck
+	}))
+	defer server.Close()
+
+	client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	ctx := context.Background()
+
+	results, status, err := client.GetAllPagesWithStatus(ctx, "/items")
+	if err != nil || status != http.StatusOK || len(results) != 2 {
+		t.Errorf("two pages: got %d results, status %d, err %v; want 2, 200, nil", len(results), status, err)
+	}
+
+	results, status, err = client.GetAllPagesWithStatus(ctx, "/missing")
+	if err != nil || status != http.StatusNotFound || results != nil {
+		t.Errorf("404: got %v, status %d, err %v; want nil, 404, nil", results, status, err)
+	}
+
+	_, status, err = client.GetAllPagesWithStatus(ctx, "/bad")
+	if err == nil || status != http.StatusBadRequest {
+		t.Errorf("400: got status %d, err %v; want 400 and an error", status, err)
+	}
+}
+
+// TestGetAllPagesWithStatusPageBudget reads 10,000 items, Jira's option limit per field,
+// which takes more than MaxPages pages, and stops an API that never reports its last page.
+func TestGetAllPagesWithStatusPageBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		total        int
+		wantItems    int
+		wantRequests int32
+		wantErr      bool
+	}{
+		{name: "10000 items", total: 10000, wantItems: 10000, wantRequests: 200},
+		{name: "no last page", total: 0, wantRequests: maxPagesWithStatus, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requestCount atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requestCount.Add(1)
+				startAt := 0
+				fmt.Sscanf(r.URL.Query().Get("startAt"), "%d", &startAt)
+
+				values := make([]json.RawMessage, 50)
+				for i := range values {
+					values[i] = json.RawMessage(`{"id":"1"}`)
+				}
+				resp := PageResponse{
+					StartAt:    startAt,
+					MaxResults: 50,
+					Total:      tc.total,
+					IsLast:     tc.total > 0 && startAt+50 >= tc.total,
+					Values:     values,
+				}
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(resp) //nolint:errcheck
+			}))
+			defer server.Close()
+
+			client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+
+			results, _, err := client.GetAllPagesWithStatus(context.Background(), "/items")
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exceeded %d pages", maxPagesWithStatus)) {
+					t.Errorf("err = %v, want the page budget exceeded", err)
+				}
+			} else if err != nil || len(results) != tc.wantItems {
+				t.Errorf("got %d results, err %v; want %d, nil", len(results), err, tc.wantItems)
+			}
+			if got := requestCount.Load(); got != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", got, tc.wantRequests)
+			}
+		})
+	}
+}

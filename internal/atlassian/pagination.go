@@ -75,6 +75,66 @@ func (c *Client) GetAllPages(ctx context.Context, path string) ([]json.RawMessag
 	return nil, fmt.Errorf("pagination exceeded %d pages for %s", MaxPages, path)
 }
 
+// maxPagesWithStatus is the page budget of GetAllPagesWithStatus. It reads the options
+// of custom field contexts, and Jira allows 10,000 options per field: 200 pages of 50.
+// The budget covers that with room to spare, and still stops an API that never reports
+// its last page.
+const maxPagesWithStatus = 250
+
+// GetAllPagesWithStatus is like GetAllPages but treats a 404 on the first request as
+// (nil, 404, nil) rather than an error. Callers can use this to detect when the parent
+// resource (e.g. a custom field) has been deleted out-of-band. It fetches up to
+// maxPagesWithStatus pages rather than MaxPages.
+func (c *Client) GetAllPagesWithStatus(ctx context.Context, path string) ([]json.RawMessage, int, error) {
+	allValues := make([]json.RawMessage, 0)
+	startAt := 0
+	maxResults := 50
+
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+
+	for pageNumber := 0; pageNumber < maxPagesWithStatus; pageNumber++ {
+		paginatedPath := fmt.Sprintf("%s%sstartAt=%d&maxResults=%d", path, separator, startAt, maxResults)
+
+		var page PageResponse
+		if pageNumber == 0 {
+			statusCode, err := c.GetWithStatus(ctx, paginatedPath, &page)
+			if err != nil {
+				return nil, statusCode, fmt.Errorf("fetching page at startAt=%d: %w", startAt, err)
+			}
+			if statusCode == http.StatusNotFound {
+				return nil, http.StatusNotFound, nil
+			}
+		} else if err := c.Get(ctx, paginatedPath, &page); err != nil {
+			return nil, 0, fmt.Errorf("fetching page at startAt=%d: %w", startAt, err)
+		}
+
+		// The same guards as GetAllPages.
+		if startAt > 0 && page.StartAt != startAt {
+			return allValues, http.StatusOK, nil
+		}
+
+		allValues = append(allValues, page.Values...)
+
+		if page.IsLast || len(page.Values) == 0 {
+			return allValues, http.StatusOK, nil
+		}
+
+		startAt += len(page.Values)
+
+		if page.Total > 0 && startAt >= page.Total {
+			return allValues, http.StatusOK, nil
+		}
+		if page.MaxResults > 0 && len(page.Values) < page.MaxResults {
+			return allValues, http.StatusOK, nil
+		}
+	}
+
+	return nil, 0, fmt.Errorf("pagination exceeded %d pages for %s", maxPagesWithStatus, path)
+}
+
 // CursorPageResponse is the cursor-based pagination response used by Confluence v2 APIs.
 type CursorPageResponse struct {
 	Results []json.RawMessage `json:"results"`
