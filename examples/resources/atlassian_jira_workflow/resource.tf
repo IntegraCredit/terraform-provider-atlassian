@@ -1,9 +1,55 @@
-# A new workflow: its statuses, and an initial transition into the first one.
+# A new workflow, created with its transitions in one apply. Each transition
+# keeps the ID given here. Left without transitions, a new workflow gets only
+# an initial transition into its first status.
 resource "atlassian_jira_workflow" "example" {
   name = "Example Workflow"
   statuses = [
-    atlassian_jira_status.example.id,
+    atlassian_jira_status.to_do.id,
+    atlassian_jira_status.in_progress.id,
+    atlassian_jira_status.done.id,
+    atlassian_jira_status.canceled.id,
   ]
+
+  transitions = {
+    "1" = {
+      name = "Create"
+      type = "INITIAL"
+      to   = atlassian_jira_status.to_do.id
+    }
+
+    "11" = {
+      name = "Start progress"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.to_do.id]
+      to   = atlassian_jira_status.in_progress.id
+    }
+
+    # A back-edge.
+    "21" = {
+      name = "Stop progress"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.in_progress.id]
+      to   = atlassian_jira_status.to_do.id
+    }
+
+    "31" = {
+      name = "Done"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.in_progress.id]
+      to   = atlassian_jira_status.done.id
+      actions = [{
+        rule_key   = "system:update-field"
+        parameters = { field = "resolution", value = "10000", mode = "replace" }
+      }]
+    }
+
+    # From any status.
+    "41" = {
+      name = "Cancel"
+      type = "GLOBAL"
+      to   = atlassian_jira_status.canceled.id
+    }
+  }
 }
 
 # An existing workflow, imported with its transitions. A change, such as a new

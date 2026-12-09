@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// API types for POST /rest/api/3/workflows/update and
-// POST /rest/api/3/workflows/update/validation.
+// API types for POST /rest/api/3/workflows/update and the validation of
+// workflow creates and updates.
 
 // workflowUpdateRequest updates workflows. Statuses lists every status the
 // workflows use, each sent as it is now, so the update leaves it unchanged.
@@ -33,8 +33,11 @@ type workflowUpdateItem struct {
 	Transitions                     []workflowTransitionAPI `json:"transitions"`
 }
 
-type workflowUpdateValidationRequest struct {
-	Payload           workflowUpdateRequest     `json:"payload"`
+// workflowValidationRequest asks Jira to check a create or update request,
+// the payload, without making it: POST /rest/api/3/workflows/create/validation
+// or POST /rest/api/3/workflows/update/validation.
+type workflowValidationRequest struct {
+	Payload           interface{}               `json:"payload"`
 	ValidationOptions workflowValidationOptions `json:"validationOptions"`
 }
 
@@ -127,9 +130,30 @@ func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string,
 		workflowStatuses[i] = ws
 	}
 
-	liveTransitions := make(map[string]*workflowTransitionAPI, len(live.Transitions))
-	for i := range live.Transitions {
-		liveTransitions[live.Transitions[i].ID] = &live.Transitions[i]
+	return workflowUpdateRequest{
+		Statuses: statusDefs,
+		Workflows: []workflowUpdateItem{{
+			ID:                              live.ID,
+			Description:                     description,
+			Version:                         live.Version,
+			StartPointLayout:                rawOrNil(live.StartPointLayout),
+			LoopedTransitionContainerLayout: rawOrNil(live.LoopedTransitionContainerLayout),
+			Statuses:                        workflowStatuses,
+			Transitions:                     transitionsToAPI(transitions, live.Transitions, liveIDs),
+		}},
+	}
+}
+
+// transitionsToAPI converts planned transitions in the order of their IDs.
+// live are the transitions the workflow has now, none for a new workflow; a
+// planned transition keeps what the provider does not manage from the live
+// transition with its ID. liveIDs maps the live workflow's status references
+// to status IDs.
+func transitionsToAPI(transitions map[string]workflowTransitionValue, live []workflowTransitionAPI,
+	liveIDs map[string]string) []workflowTransitionAPI {
+	liveTransitions := make(map[string]*workflowTransitionAPI, len(live))
+	for i := range live {
+		liveTransitions[live[i].ID] = &live[i]
 	}
 
 	ids := make([]string, 0, len(transitions))
@@ -142,19 +166,7 @@ func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string,
 	for i, id := range ids {
 		apiTransitions[i] = transitionToAPI(id, transitions[id], liveTransitions[id], liveIDs)
 	}
-
-	return workflowUpdateRequest{
-		Statuses: statusDefs,
-		Workflows: []workflowUpdateItem{{
-			ID:                              live.ID,
-			Description:                     description,
-			Version:                         live.Version,
-			StartPointLayout:                rawOrNil(live.StartPointLayout),
-			LoopedTransitionContainerLayout: rawOrNil(live.LoopedTransitionContainerLayout),
-			Statuses:                        workflowStatuses,
-			Transitions:                     apiTransitions,
-		}},
-	}
+	return apiTransitions
 }
 
 // transitionToAPI converts a planned transition. prev is the live transition
