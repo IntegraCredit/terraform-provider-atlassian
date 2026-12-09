@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.13](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.12...v0.1.13) (2026-12-09)
+
+
+### Features
+
+* create a workflow with its transitions ([4325617](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/432561761ff301e2d075665361a5cd54be46c140))
+* create a workflow with its transitions ([08ea923](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/08ea923fd63c18d06d6ef0e58aa9877c3baa0f7d))
+
+
+### Bug Fixes
+
+* validate every create and keep a created workflow in state ([ac6d2cc](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/ac6d2cc1929461f9ebd43ced4e2046c7f3030301))
+
 ## [0.1.12](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.11...v0.1.12) (2026-12-09)
 
 
