@@ -196,14 +196,30 @@ resource "atlassian_jira_workflow" "test" {
         groups = [{
           operation = "ANY"
           rules = [{
-            rule_key   = "system:restrict-issue-transition"
-            parameters = { permissionKeys = "RESOLVE_ISSUES" }
+            rule_key = "system:restrict-issue-transition"
+            parameters = {
+              accountIds            = ""
+              roleIds               = ""
+              groupIds              = ""
+              permissionKeys        = "RESOLVE_ISSUES"
+              groupCustomFields     = ""
+              allowUserCustomFields = ""
+              denyUserCustomFields  = ""
+            }
           }]
           groups = [{
             operation = "ALL"
             rules = [{
-              rule_key   = "system:restrict-issue-transition"
-              parameters = { permissionKeys = "CLOSE_ISSUES" }
+              rule_key = "system:restrict-issue-transition"
+              parameters = {
+                accountIds            = ""
+                roleIds               = ""
+                groupIds              = ""
+                permissionKeys        = "CLOSE_ISSUES"
+                groupCustomFields     = ""
+                allowUserCustomFields = ""
+                denyUserCustomFields  = ""
+              }
             }]
           }]
         }]
@@ -651,6 +667,97 @@ func TestAccWorkflowResource_createWithTransitionsRefused(t *testing.T) {
 	if validations, creates := server.counts(); validations != 1 || creates != 0 {
 		t.Errorf("validations/creates = %d/%d, want 1/0", validations, creates)
 	}
+}
+
+// storedDifferentlyConfig is a new workflow whose transition 11 has a
+// system:restrict-issue-transition condition with the given parameters.
+func storedDifferentlyConfig(parameters string) string {
+	return fmt.Sprintf(`
+locals {
+  restrict_empty = {
+    accountIds            = ""
+    roleIds               = ""
+    groupIds              = ""
+    groupCustomFields     = ""
+    allowUserCustomFields = ""
+    denyUserCustomFields  = ""
+  }
+}
+
+resource "atlassian_jira_workflow" "test" {
+  name     = "tf-test-workflow-restrict"
+  statuses = ["10000", "10002"]
+
+  transitions = {
+    "1" = {
+      name = "Create"
+      type = "INITIAL"
+      to   = "10000"
+    }
+
+    "11" = {
+      name = "Done"
+      type = "DIRECTED"
+      from = ["10000"]
+      to   = "10002"
+      conditions = {
+        operation = "ALL"
+        rules = [{
+          rule_key   = "system:restrict-issue-transition"
+          parameters = %s
+        }]
+      }
+    }
+  }
+}
+`, parameters)
+}
+
+// TestAccWorkflowResource_createStoredDifferently fails the apply when Jira
+// stores a transition differently from the configuration: a restrict
+// condition that lists only permissionKeys reads back with the other
+// parameters, empty. The workflow is created and kept as tainted. Once the
+// configuration lists what Jira stores, the next apply replaces it and then
+// plans no changes.
+func TestAccWorkflowResource_createStoredDifferently(t *testing.T) {
+	server := newWorkflowCreateServer(t, nil)
+	t.Setenv("ATLASSIAN_URL", server.URL)
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	const address = "atlassian_jira_workflow.test"
+	complete := storedDifferentlyConfig(`merge(local.restrict_empty, { permissionKeys = "TRANSITION_ISSUES" })`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			if _, creates := server.counts(); creates != 2 {
+				return fmt.Errorf("Jira got %d creates, want 2", creates)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: storedDifferentlyConfig(`{ permissionKeys = "TRANSITION_ISSUES" }`),
+				ExpectError: regexp.MustCompile(`(?s)Jira stores the transitions of workflow.*` +
+					`transition 11: conditions.*The workflow is tainted`),
+			},
+			{
+				Config: complete,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(address, "id", createdTransitionsID),
+					resource.TestCheckResourceAttr(address, "transitions.11.conditions.rules.0.parameters.%", "7"),
+				),
+			},
+			{
+				Config:   complete,
+				PlanOnly: true,
+			},
+		},
+	})
 }
 
 // largeWorkflowConfig is a new workflow of 14 statuses, 20001 to 20014: an

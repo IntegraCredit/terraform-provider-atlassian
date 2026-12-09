@@ -222,10 +222,10 @@ func TestWorkflowResourceRead_Transitions(t *testing.T) {
 				})},
 				Groups: []workflowConditionGroup2{{
 					Operation: "ANY",
-					Rules:     []workflowRuleValue{restrict(map[string]string{"permissionKeys": "RESOLVE_ISSUES"})},
+					Rules:     []workflowRuleValue{restrict(restrictParameters("RESOLVE_ISSUES"))},
 					Groups: []workflowConditionGroup3{{
 						Operation: "ALL",
-						Rules:     []workflowRuleValue{restrict(map[string]string{"permissionKeys": "CLOSE_ISSUES"})},
+						Rules:     []workflowRuleValue{restrict(restrictParameters("CLOSE_ISSUES"))},
 					}},
 				}},
 			},

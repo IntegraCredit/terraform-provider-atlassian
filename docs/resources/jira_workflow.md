@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_workflow Resource"
 subcategory: ""
 description: |-
-    Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition screens and the IDs of rules that stay. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new name, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its transitions, which keep their configured IDs, once Jira has validated it. Without transitions, a new workflow gets only an initial transition into the first status.
+    Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition screens and the IDs of rules that stay. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new name, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its transitions, which keep their configured IDs, once Jira has validated it. Without transitions, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
 ---
 
 # atlassian_jira_workflow (Resource)
 
-Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition screens and the IDs of rules that stay. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new `name`, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its `transitions`, which keep their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets only an initial transition into the first status.
+Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition screens and the IDs of rules that stay. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new `name`, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its `transitions`, which keep their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
 
 ## Example Usage
 
@@ -177,7 +177,7 @@ Required:
 
 Optional:
 
-- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. Defaults to none.
+- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. One left out fails the apply after Jira has made the change: a new workflow is then tainted, and its state shows the parameters Jira stores. Defaults to none.
 
 
 <a id="nestedatt--transitions--conditions"></a>
@@ -224,7 +224,7 @@ Required:
 
 Optional:
 
-- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. Defaults to none.
+- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. One left out fails the apply after Jira has made the change: a new workflow is then tainted, and its state shows the parameters Jira stores. Defaults to none.
 
 
 
@@ -237,7 +237,7 @@ Required:
 
 Optional:
 
-- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. Defaults to none.
+- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. One left out fails the apply after Jira has made the change: a new workflow is then tainted, and its state shows the parameters Jira stores. Defaults to none.
 
 
 
@@ -250,7 +250,7 @@ Required:
 
 Optional:
 
-- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. Defaults to none.
+- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. One left out fails the apply after Jira has made the change: a new workflow is then tainted, and its state shows the parameters Jira stores. Defaults to none.
 
 
 
@@ -263,7 +263,7 @@ Required:
 
 Optional:
 
-- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. Defaults to none.
+- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. One left out fails the apply after Jira has made the change: a new workflow is then tainted, and its state shows the parameters Jira stores. Defaults to none.
 
 
 <a id="nestedatt--transitions--validators"></a>
@@ -275,7 +275,7 @@ Required:
 
 Optional:
 
-- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. Defaults to none.
+- `parameters` (Map of String) The rule's parameters, exactly as Jira stores them. Jira often stores parameters with empty values; list those too. One left out fails the apply after Jira has made the change: a new workflow is then tainted, and its state shows the parameters Jira stores. Defaults to none.
 
 
 

@@ -321,10 +321,10 @@ const wantMergedUpdate = `{
           "conditions": [{"id": "98877b23-ace0-4b88-89b5-b87030bf1f1e", "ruleKey": "system:restrict-issue-transition", "parameters": {"accountIds": "allow-assignee", "roleIds": "", "groupIds": "", "permissionKeys": "", "groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": ""}}],
           "conditionGroups": [{
             "operation": "ANY",
-            "conditions": [{"id": "3c73a845-0903-47aa-af43-47373cb5347c", "ruleKey": "system:restrict-issue-transition", "parameters": {"permissionKeys": "RESOLVE_ISSUES"}}],
+            "conditions": [{"id": "3c73a845-0903-47aa-af43-47373cb5347c", "ruleKey": "system:restrict-issue-transition", "parameters": {"accountIds": "", "roleIds": "", "groupIds": "", "permissionKeys": "RESOLVE_ISSUES", "groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": ""}}],
             "conditionGroups": [{
               "operation": "ALL",
-              "conditions": [{"id": "c812def2-af55-43ab-a708-b390eeb8b1b3", "ruleKey": "system:restrict-issue-transition", "parameters": {"permissionKeys": "CLOSE_ISSUES"}}],
+              "conditions": [{"id": "c812def2-af55-43ab-a708-b390eeb8b1b3", "ruleKey": "system:restrict-issue-transition", "parameters": {"accountIds": "", "roleIds": "", "groupIds": "", "permissionKeys": "CLOSE_ISSUES", "groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": ""}}],
               "conditionGroups": []
             }]
           }]

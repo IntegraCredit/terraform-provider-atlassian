@@ -516,6 +516,39 @@ resource "atlassian_jira_workflow" "invalid" {
 `, name)
 }
 
+// partialRestrictConfig adds a workflow whose condition lists only
+// permissionKeys of the parameters Jira stores for it.
+func partialRestrictConfig(name string) string {
+	return fmt.Sprintf(`
+resource "atlassian_jira_workflow" "partial" {
+  name     = "%s-partial"
+  statuses = [atlassian_jira_status.todo.id, atlassian_jira_status.doing.id]
+
+  transitions = {
+    "1" = {
+      name = "Create"
+      type = "INITIAL"
+      to   = atlassian_jira_status.todo.id
+    }
+
+    "11" = {
+      name = "Start progress"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.todo.id]
+      to   = atlassian_jira_status.doing.id
+      conditions = {
+        operation = "ALL"
+        rules = [{
+          rule_key   = "system:restrict-issue-transition"
+          parameters = { permissionKeys = "TRANSITION_ISSUES" }
+        }]
+      }
+    }
+  }
+}
+`, name)
+}
+
 // workflowIDByName returns the entity ID of the workflow with the given name,
 // or "" when there is none.
 func workflowIDByName(client *atlassian.Client, name string) (string, error) {
@@ -546,7 +579,9 @@ func workflowIDByName(client *atlassian.Client, name string) (string, error) {
 // transition IDs and gives each rule an ID, the configuration then plans no
 // changes, and neither does an import of the workflow by ID. A workflow whose
 // transition goes to a status it does not have fails Jira's validation, and
-// nothing is created.
+// nothing is created. A workflow whose condition leaves out parameters Jira
+// stores is created, fails the apply and is tainted; leaving it out of the
+// configuration then deletes it.
 func TestIntegrationWorkflowResource_createTransitions(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
@@ -561,7 +596,7 @@ func TestIntegrationWorkflowResource_createTransitions(t *testing.T) {
 	// Delete the workflows if a failed step left them out of state. Destroy
 	// deletes the valid one otherwise, and then this finds nothing.
 	t.Cleanup(func() {
-		for _, name := range []string{rName, rName + "-invalid"} {
+		for _, name := range []string{rName, rName + "-invalid", rName + "-partial"} {
 			id, err := workflowIDByName(client, name)
 			if err != nil {
 				t.Logf("cleanup: %s", err)
@@ -656,6 +691,26 @@ func TestIntegrationWorkflowResource_createTransitions(t *testing.T) {
 				},
 				Config:   config,
 				PlanOnly: true,
+			},
+			// Jira stores the parameters the condition leaves out, so the apply fails.
+			{
+				Config: config + partialRestrictConfig(rName),
+				ExpectError: regexp.MustCompile(`(?s)Jira stores the transitions of workflow.*` +
+					`transition 11: conditions.*The workflow is tainted`),
+			},
+			// The tainted workflow is deleted when the configuration drops it.
+			{
+				Config: config,
+				Check: func(*terraform.State) error {
+					id, err := workflowIDByName(client, rName+"-partial")
+					if err != nil {
+						return err
+					}
+					if id != "" {
+						return fmt.Errorf("workflow %s-partial still exists as %s", rName, id)
+					}
+					return nil
+				},
 			},
 		},
 	})

@@ -121,7 +121,9 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"that projects use, because Jira then needs status mappings, which this version does not send. " +
 			"A new workflow is created in one request with its statuses and its `transitions`, which keep " +
 			"their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets " +
-			"only an initial transition into the first status.",
+			"only an initial transition into the first status, and Jira warns that the other statuses " +
+			"cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have " +
+			"none until they are arranged in Jira's workflow editor.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The entity ID (UUID) of the workflow.",
@@ -190,7 +192,8 @@ func (r *workflowResource) Configure(_ context.Context, req resource.ConfigureRe
 // POST /rest/api/3/workflows/create. Configured transitions are sent with
 // their IDs, converted as Update converts them, after Jira has validated the
 // request: a refused workflow is reported with each problem Jira finds, and
-// nothing is created.
+// nothing is created. Once Jira has made the workflow, its ID is in state, so
+// a create that fails after that leaves a tainted workflow Terraform replaces.
 func (r *workflowResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan workflowResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -231,11 +234,9 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 
 	body := newWorkflowCreateRequest(plan.Name.ValueString(), plan.Description.ValueString(), statuses, transitions)
 
-	if withTransitions {
-		resp.Diagnostics.Append(r.validateCreate(ctx, body)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	resp.Diagnostics.Append(r.validateCreate(ctx, body)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	var result workflowCreateResponse
@@ -251,27 +252,61 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	plan.ID = types.StringValue(result.Workflows[0].ID)
+	id := result.Workflows[0].ID
+	plan.ID = types.StringValue(id)
+
+	// Keep the new workflow in state before reading it back. If the read-back
+	// fails, Terraform then holds a tainted workflow it can replace, instead of
+	// losing one whose name the next create would collide with.
+	resp.Diagnostics.Append(resp.State.Set(ctx, createdWorkflowState(plan))...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	readFailed := fmt.Sprintf("Workflow %s was created and is tainted, so the next apply replaces it. ", id)
 
 	// Read the workflow back for the values Jira sets: its version, and its
 	// transitions as Jira stores them.
-	found, statusRefs, err := r.fetchWorkflow(ctx, workflowReadRequest{WorkflowIDs: []string{result.Workflows[0].ID}})
+	found, statusRefs, err := r.fetchWorkflow(ctx, workflowReadRequest{WorkflowIDs: []string{id}})
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading created workflow", err.Error())
+		resp.Diagnostics.AddError("Error reading created workflow", readFailed+err.Error())
 		return
 	}
 	if found == nil {
-		resp.Diagnostics.AddError("Error reading created workflow",
-			fmt.Sprintf("workflow %s was created but cannot be read back", result.Workflows[0].ID))
+		resp.Diagnostics.AddError("Error reading created workflow", readFailed+"Jira did not return it.")
 		return
 	}
 
+	planned := plan.Transitions
 	resp.Diagnostics.Append(applyWorkflowRead(ctx, &plan, found, statusRefs)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if withTransitions {
+		if differences := transitionDifferences(planned, plan.Transitions); len(differences) > 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("transitions"),
+				fmt.Sprintf("Jira stores the transitions of workflow %q differently", plan.Name.ValueString()),
+				fmt.Sprintf("Workflow %s was created, but Jira stores these transitions differently from the "+
+					"configuration:\n- %s\n\nJira often stores rule parameters that the configuration leaves "+
+					"out, with empty values. State holds the transitions as Jira stores them, so terraform "+
+					"state show lists them. The workflow is tainted, so the next apply replaces it; to keep it, "+
+					"make the configuration match and untaint it.",
+					id, strings.Join(differences, "\n- ")))
+		}
+	}
+}
+
+// createdWorkflowState is the plan with the new workflow's ID, saved before
+// the read-back. State cannot hold unknown values, so the version, and
+// transitions left out of the configuration, are null until Jira's are read.
+func createdWorkflowState(plan workflowResourceModel) workflowResourceModel {
+	state := plan
+	state.Version = types.ObjectNull(workflowVersionAttrTypes)
+	if state.Transitions.IsUnknown() {
+		state.Transitions = types.MapNull(workflowTransitionObjectType())
+	}
+	return state
 }
 
 // statusLookupBatch is the most IDs GET /rest/api/3/statuses accepts in one call.

@@ -3,6 +3,7 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -56,11 +57,13 @@ type workflowCreateWire struct {
 // workflowCreateMock serves the status lookup, the bulk create endpoint and its
 // validation, and the bulk read of the created workflow. The legacy
 // POST /rest/api/3/workflow answers 405, as Jira Cloud does now. It records
-// every request.
+// every request. With failRead, the bulk read answers 400, which the client
+// does not retry.
 type workflowCreateMock struct {
 	mu               sync.Mutex
 	statuses         map[string]map[string]interface{}
 	validationErrors []map[string]interface{}
+	failRead         bool
 	requests         []string
 	statusQueries    [][]string
 	validations      []json.RawMessage
@@ -142,6 +145,10 @@ func (m *workflowCreateMock) client(t *testing.T) *atlassian.Client {
 				return
 			}
 			m.readBodies = append(m.readBodies, body)
+			if m.failRead {
+				http.Error(w, "read failed", http.StatusBadRequest)
+				return
+			}
 			if len(m.rawCreates) == 0 || !slices.Equal(body.WorkflowIDs, []string{createdWorkflowID}) {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -298,10 +305,95 @@ func TestWorkflowResourceCreate_UsesBulkCreateAPI(t *testing.T) {
 		t.Errorf("state version = %s, want it read back", got.Version)
 	}
 
-	// Without transitions, Jira is not asked to validate: the create is as it was.
-	wantRequests := []string{"GET /rest/api/3/statuses", "POST /rest/api/3/workflows/create", "POST /rest/api/3/workflows"}
+	// Without transitions too, Jira validates the very request that creates the workflow.
+	wantRequests := []string{
+		"GET /rest/api/3/statuses", "POST /rest/api/3/workflows/create/validation",
+		"POST /rest/api/3/workflows/create", "POST /rest/api/3/workflows",
+	}
 	if !slices.Equal(mock.requests, wantRequests) {
-		t.Errorf("requests = %v, want %v", mock.requests, wantRequests)
+		t.Fatalf("requests = %v, want %v", mock.requests, wantRequests)
+	}
+	requireJSONEqual(t, mock.validations[0], string(mock.rawCreates[0]))
+}
+
+// TestWorkflowResourceCreate_ReadBackFailureKeepsWorkflow saves the new
+// workflow's ID, with the planned values, when Jira made it but the read-back
+// fails, so Terraform holds a tainted workflow rather than losing it.
+func TestWorkflowResourceCreate_ReadBackFailureKeepsWorkflow(t *testing.T) {
+	mock := &workflowCreateMock{statuses: createTransitionsStatuses, failRead: true}
+	r := &workflowResource{client: mock.client(t)}
+
+	resp := createWorkflow(t, r, "tf-test-workflow", "A test workflow", []string{"10000", "10001"})
+
+	errs := resp.Diagnostics.Errors()
+	if len(errs) != 1 || errs[0].Summary() != "Error reading created workflow" ||
+		!strings.Contains(errs[0].Detail(), "Workflow "+createdWorkflowID+" was created and is tainted") {
+		t.Fatalf("errors = %v", errs)
+	}
+	if len(mock.rawCreates) != 1 {
+		t.Fatalf("create calls = %d, want 1", len(mock.rawCreates))
+	}
+
+	var got workflowResourceModel
+	if diags := resp.State.Get(context.Background(), &got); diags.HasError() {
+		t.Fatalf("reading state: %v", diags)
+	}
+	var statuses []string
+	got.Statuses.ElementsAs(context.Background(), &statuses, false)
+	if got.ID.ValueString() != createdWorkflowID || got.Name.ValueString() != "tf-test-workflow" ||
+		!slices.Equal(statuses, []string{"10000", "10001"}) {
+		t.Errorf("state = %+v, want the new ID with the planned name and statuses", got)
+	}
+	// State holds no unknown values: what only Jira knows is null.
+	if !got.Version.IsNull() || !got.Transitions.IsNull() {
+		t.Errorf("version, transitions = %s, %s; want null", got.Version, got.Transitions)
+	}
+}
+
+// TestWorkflowResourceCreate_StoredDifferently reports the transitions Jira
+// stores differently from the plan. A restrict condition that lists only
+// permissionKeys reads back with the other parameters, empty. The workflow is
+// created and kept in state with Jira's transitions.
+func TestWorkflowResourceCreate_StoredDifferently(t *testing.T) {
+	mock := &workflowCreateMock{statuses: createTransitionsStatuses}
+	r := &workflowResource{client: mock.client(t)}
+
+	start := newTransition("Start", "DIRECTED", []string{"10000"}, "10001")
+	start.Conditions = &workflowConditionGroup1{
+		Operation: "ALL",
+		Rules: []workflowRuleValue{{
+			RuleKey: "system:restrict-issue-transition", Parameters: map[string]string{"permissionKeys": "TRANSITION_ISSUES"},
+		}},
+		Groups: []workflowConditionGroup2{},
+	}
+	planned, err := workflowTransitionsMapValue(context.Background(), map[string]workflowTransitionValue{
+		"1":  newTransition("Create", "INITIAL", []string{}, "10000"),
+		"11": start,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp := createWorkflowWithTransitions(t, r, "tf-test-workflow", "", []string{"10000", "10001"}, planned)
+
+	errs := resp.Diagnostics.Errors()
+	if len(errs) != 1 || errs[0].Summary() != `Jira stores the transitions of workflow "tf-test-workflow" differently` ||
+		!strings.Contains(errs[0].Detail(), "Workflow "+createdWorkflowID+" was created") ||
+		!strings.Contains(errs[0].Detail(), "\n- transition 11: conditions\n") {
+		t.Fatalf("errors = %v", errs)
+	}
+
+	var transitions map[string]workflowTransitionValue
+	if diags := resp.State.GetAttribute(context.Background(), path.Root("transitions"), &transitions); diags.HasError() {
+		t.Fatalf("reading transitions: %v", diags)
+	}
+	if got := transitions["11"].Conditions.Rules[0].Parameters; !maps.Equal(got, restrictParameters("TRANSITION_ISSUES")) {
+		t.Errorf("state parameters = %v, want the ones Jira stores", got)
+	}
+	var id string
+	resp.State.GetAttribute(context.Background(), path.Root("id"), &id)
+	if id != createdWorkflowID {
+		t.Errorf("state id = %q, want %q", id, createdWorkflowID)
 	}
 }
 
@@ -323,7 +415,7 @@ func newTransition(name, transitionType string, from []string, to string) workfl
 }
 
 func restrictRule(permission string) workflowRuleValue {
-	return workflowRuleValue{RuleKey: "system:restrict-issue-transition", Parameters: map[string]string{"permissionKeys": permission}}
+	return workflowRuleValue{RuleKey: "system:restrict-issue-transition", Parameters: restrictParameters(permission)}
 }
 
 // plannedTransitions is a new workflow's transitions: an initial transition
@@ -396,13 +488,13 @@ const wantCreateWithTransitions = `{
         "links": [{"fromStatusReference": "10000"}],
         "conditions": {
           "operation": "ALL",
-          "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"permissionKeys": "TRANSITION_ISSUES"}}],
+          "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"accountIds": "", "roleIds": "", "groupIds": "", "permissionKeys": "TRANSITION_ISSUES", "groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": ""}}],
           "conditionGroups": [{
             "operation": "ANY",
-            "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"permissionKeys": "RESOLVE_ISSUES"}}],
+            "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"accountIds": "", "roleIds": "", "groupIds": "", "permissionKeys": "RESOLVE_ISSUES", "groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": ""}}],
             "conditionGroups": [{
               "operation": "ALL",
-              "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"permissionKeys": "CLOSE_ISSUES"}}],
+              "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"accountIds": "", "roleIds": "", "groupIds": "", "permissionKeys": "CLOSE_ISSUES", "groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": ""}}],
               "conditionGroups": []
             }]
           }]

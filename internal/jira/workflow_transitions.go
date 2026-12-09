@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -219,7 +221,9 @@ func workflowRuleListAttribute(description string) schema.ListNestedAttribute {
 				},
 				"parameters": schema.MapAttribute{
 					Description: "The rule's parameters, exactly as Jira stores them. Jira often stores " +
-						"parameters with empty values; list those too. Defaults to none.",
+						"parameters with empty values; list those too. One left out fails the apply after " +
+						"Jira has made the change: a new workflow is then tainted, and its state shows the " +
+						"parameters Jira stores. Defaults to none.",
 					ElementType: types.StringType,
 					Optional:    true,
 					Computed:    true,
@@ -474,4 +478,49 @@ func workflowTransitionsMapValue(ctx context.Context, transitions map[string]wor
 		return types.MapNull(workflowTransitionObjectType()), fmt.Errorf("converting transitions: %v", diags)
 	}
 	return value, nil
+}
+
+// transitionDifferences lists the transitions Jira stores differently from
+// the planned ones, in ID order: each one's ID and the attributes that differ.
+func transitionDifferences(planned, stored types.Map) []string {
+	plannedByID, storedByID := planned.Elements(), stored.Elements()
+	ids := slices.Collect(maps.Keys(plannedByID))
+	for id := range storedByID {
+		if _, ok := plannedByID[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, compareTransitionIDs)
+
+	var differences []string
+	for _, id := range ids {
+		p, inPlan := plannedByID[id]
+		s, inJira := storedByID[id]
+		switch {
+		case !inJira:
+			differences = append(differences, fmt.Sprintf("transition %s: not stored", id))
+		case !inPlan:
+			differences = append(differences, fmt.Sprintf("transition %s: added by Jira", id))
+		case !p.Equal(s):
+			differences = append(differences, fmt.Sprintf("transition %s: %s", id, differingAttributes(p, s)))
+		}
+	}
+	return differences
+}
+
+// differingAttributes names the attributes in which two transitions differ.
+func differingAttributes(a, b attr.Value) string {
+	ao, aok := a.(types.Object)
+	bo, bok := b.(types.Object)
+	if !aok || !bok {
+		return "its value"
+	}
+	aa, ba := ao.Attributes(), bo.Attributes()
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(aa)) {
+		if !aa[name].Equal(ba[name]) {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, ", ")
 }

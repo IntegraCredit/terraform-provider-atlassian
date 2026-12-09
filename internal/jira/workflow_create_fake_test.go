@@ -10,8 +10,10 @@ import (
 // the given entity ID and version 0. Each status keeps its reference, layout
 // and properties; each transition keeps its ID, a transition without
 // conditions reads back with an empty condition group, and every rule gets a
-// new ID. The response's statuses are the create request's. The mocks in this
-// package and in jira_test use it as Jira's side of the create.
+// new ID. A system:restrict-issue-transition condition gets the parameters
+// the request leaves out, empty, as Jira Cloud stores them. The response's
+// statuses are the create request's. The mocks in this package and in
+// jira_test use it as Jira's side of the create.
 func ApplyWorkflowCreate(create []byte, id string) ([]byte, error) {
 	var body map[string]interface{}
 	if err := json.Unmarshal(create, &body); err != nil {
@@ -47,6 +49,7 @@ func ApplyWorkflowCreate(create []byte, id string) ([]byte, error) {
 		}
 		if c, ok := tm["conditions"].(map[string]interface{}); ok {
 			assignConditionIDs(c, newID)
+			fillRestrictParameters(c)
 		} else {
 			tm["conditions"] = map[string]interface{}{
 				"operation": "ALL", "conditions": []interface{}{}, "conditionGroups": []interface{}{},
@@ -82,4 +85,49 @@ func ApplyWorkflowCreate(create []byte, id string) ([]byte, error) {
 			"transitions":      transitions,
 		}},
 	})
+}
+
+// restrictParameterKeys are the parameters Jira Cloud stores for a
+// system:restrict-issue-transition condition, whichever the request sets.
+var restrictParameterKeys = []string{
+	"accountIds", "roleIds", "groupIds", "permissionKeys",
+	"groupCustomFields", "allowUserCustomFields", "denyUserCustomFields",
+}
+
+// restrictParameters are the parameters Jira stores for a
+// system:restrict-issue-transition condition that checks one permission.
+func restrictParameters(permission string) map[string]string {
+	params := make(map[string]string, len(restrictParameterKeys))
+	for _, k := range restrictParameterKeys {
+		params[k] = ""
+	}
+	params["permissionKeys"] = permission
+	return params
+}
+
+// fillRestrictParameters gives each system:restrict-issue-transition
+// condition in the group and its subgroups the parameters it leaves out,
+// empty, as Jira does on a create.
+func fillRestrictParameters(group map[string]interface{}) {
+	rules, _ := group["conditions"].([]interface{})
+	for _, r := range rules {
+		rm := r.(map[string]interface{})
+		if rm["ruleKey"] != "system:restrict-issue-transition" {
+			continue
+		}
+		params, _ := rm["parameters"].(map[string]interface{})
+		if params == nil {
+			params = map[string]interface{}{}
+			rm["parameters"] = params
+		}
+		for _, k := range restrictParameterKeys {
+			if _, ok := params[k]; !ok {
+				params[k] = ""
+			}
+		}
+	}
+	subs, _ := group["conditionGroups"].([]interface{})
+	for _, sub := range subs {
+		fillRestrictParameters(sub.(map[string]interface{}))
+	}
 }

@@ -163,11 +163,30 @@ func serveWorkflowCreate(w http.ResponseWriter, r *http.Request, state *workflow
 	})
 }
 
+// serveWorkflowCreateValidation answers POST /rest/api/3/workflows/create/validation
+// for a request with one workflow and finds no problems.
+func serveWorkflowCreateValidation(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Payload struct {
+			Workflows []json.RawMessage `json:"workflows"`
+		} `json:"payload"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Payload.Workflows) != 1 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"errors":[]}`)) //nolint:errcheck
+}
+
 func newWorkflowMockServer(state *workflowMockState) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/rest/api/3/statuses":
 			serveWorkflowStatuses(w, r)
+
+		case r.Method == "POST" && r.URL.Path == "/rest/api/3/workflows/create/validation":
+			serveWorkflowCreateValidation(w, r)
 
 		case r.Method == "POST" && r.URL.Path == "/rest/api/3/workflows/create":
 			serveWorkflowCreate(w, r, state)
