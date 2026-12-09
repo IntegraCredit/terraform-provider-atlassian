@@ -261,8 +261,10 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 	return schema.MapNestedAttribute{
 		Description: "The workflow's transitions, keyed by transition ID. Leave it out to ignore the " +
 			"transitions; they are still read into state, and an update keeps them as Jira holds them. " +
-			"When set, it is the whole list: a transition left out is removed. Keep the IDs of existing " +
-			"transitions; a new transition needs a new numeric ID, such as the highest ID plus 10.",
+			"A new workflow left without them gets only an initial transition, ID `1`, into the first " +
+			"status. When set, it is the whole list: a new workflow is created with exactly these " +
+			"transitions and IDs, and on an update a transition left out is removed. Keep the IDs of " +
+			"existing transitions; a new transition needs a new numeric ID, such as the highest ID plus 10.",
 		Optional: true,
 		Computed: true,
 		PlanModifiers: []planmodifier.Map{

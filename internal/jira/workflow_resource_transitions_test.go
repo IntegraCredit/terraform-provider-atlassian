@@ -124,7 +124,14 @@ func transitionsFixtureConfig(name, doneName string) string {
 // transitionsFixtureMergedConfig adds status 10200 and transitions 41 into it
 // and 51 out of it to the fixture's configuration.
 func transitionsFixtureMergedConfig(doneName string) string {
-	return transitionsFixtureConfigWith(transitionsFixtureName, doneName, `"10000", "3", "10002", "10100", "10200"`, `
+	return transitionsFixtureConfigWith(transitionsFixtureName, doneName, mergedStatuses, mergedTransitions)
+}
+
+// mergedStatuses and mergedTransitions are the fixture's statuses with 10200
+// added, and the transitions into and out of it.
+const (
+	mergedStatuses    = `"10000", "3", "10002", "10100", "10200"`
+	mergedTransitions = `
     "41" = {
       name = "Merge"
       type = "DIRECTED"
@@ -138,8 +145,8 @@ func transitionsFixtureMergedConfig(doneName string) string {
       from = ["10200"]
       to   = "10002"
     }
-`)
-}
+`
+)
 
 // transitionsFixtureConfigWith is the fixture's configuration with the given
 // statuses and more transitions.
@@ -364,6 +371,367 @@ resource "atlassian_jira_workflow" "test" {
   statuses    = ["10000", "3", "10002", "10100", "10200"]
 }
 `,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+const createdTransitionsID = "c0ffee00-1111-4222-8333-444455556666"
+
+// workflowCreateServer is Jira's side of creating a workflow with
+// transitions: the status lookup, the bulk create and its validation, and
+// then the bulk read, update and delete of the workflow it created. The status
+// lookup knows the fixture's statuses, 10200, and any other ID as a status
+// named after it.
+type workflowCreateServer struct {
+	*httptest.Server
+	mu               sync.Mutex
+	validationErrors []map[string]interface{}
+	validations      int
+	creates          int
+	name             string
+	doc              []byte
+}
+
+func newWorkflowCreateServer(t *testing.T, validationErrors []map[string]interface{}) *workflowCreateServer {
+	t.Helper()
+	fixture, err := os.ReadFile("testdata/workflow_bulk_read.json")
+	if err != nil {
+		t.Fatalf("reading fixture: %s", err)
+	}
+	var fixtureDoc struct {
+		Statuses []map[string]interface{} `json:"statuses"`
+	}
+	if err := json.Unmarshal(fixture, &fixtureDoc); err != nil {
+		t.Fatalf("decoding fixture: %s", err)
+	}
+	statuses := map[string]map[string]interface{}{
+		"10200": {"id": "10200", "name": "Merged", "description": "", "statusCategory": "IN_PROGRESS"},
+	}
+	for _, s := range fixtureDoc.Statuses {
+		statuses[s["id"].(string)] = s
+	}
+
+	s := &workflowCreateServer{validationErrors: validationErrors}
+	if s.validationErrors == nil {
+		s.validationErrors = []map[string]interface{}{}
+	}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/statuses":
+			found := []map[string]interface{}{}
+			for _, id := range r.URL.Query()["id"] {
+				st, ok := statuses[id]
+				if !ok {
+					st = map[string]interface{}{"id": id, "name": "Status " + id, "description": "", "statusCategory": "TODO"}
+				}
+				found = append(found, st)
+			}
+			json.NewEncoder(w).Encode(found) //nolint:errcheck
+
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflows/create/validation":
+			s.validations++
+			json.NewEncoder(w).Encode(map[string]interface{}{"errors": s.validationErrors}) //nolint:errcheck
+
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflows/create":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			doc, err := jira.ApplyWorkflowCreate(body, createdTransitionsID)
+			if err != nil {
+				t.Errorf("applying create: %s", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var created struct {
+				Workflows []struct {
+					Name string `json:"name"`
+				} `json:"workflows"`
+			}
+			json.Unmarshal(body, &created) //nolint:errcheck
+			s.creates++
+			s.doc, s.name = doc, created.Workflows[0].Name
+			json.NewEncoder(w).Encode(map[string]interface{}{ //nolint:errcheck
+				"workflows": []interface{}{map[string]string{"id": createdTransitionsID, "name": s.name}},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflows":
+			var body struct {
+				WorkflowIDs   []string `json:"workflowIds"`
+				WorkflowNames []string `json:"workflowNames"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if s.doc == nil || !(slices.Contains(body.WorkflowIDs, createdTransitionsID) || slices.Contains(body.WorkflowNames, s.name)) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Write(s.doc) //nolint:errcheck
+
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflows/update/validation":
+			w.Write([]byte(`{"errors":[]}`)) //nolint:errcheck
+
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflows/update":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			updated, err := jira.ApplyWorkflowUpdate(s.doc, body)
+			if err != nil {
+				t.Errorf("applying update: %s", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			s.doc = updated
+			w.Write([]byte(`{"taskId":null}`)) //nolint:errcheck
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/rest/api/3/workflow/"+createdTransitionsID:
+			s.doc = nil
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// counts returns how many validations and creates the server has had.
+func (s *workflowCreateServer) counts() (validations, creates int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.validations, s.creates
+}
+
+// createdTransitionIDs lists the IDs of the created workflow's transitions as
+// Jira holds them.
+func (s *workflowCreateServer) createdTransitionIDs() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var doc struct {
+		Workflows []struct {
+			Transitions []struct {
+				ID string `json:"id"`
+			} `json:"transitions"`
+		} `json:"workflows"`
+	}
+	if err := json.Unmarshal(s.doc, &doc); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, t := range doc.Workflows[0].Transitions {
+		ids = append(ids, t.ID)
+	}
+	return ids, nil
+}
+
+// TestAccWorkflowResource_createWithTransitions creates a copy of the fixture's
+// workflow with one more status, transitions, rules and three levels of
+// conditions included, in one apply. Jira validates the request first, the
+// transitions keep their configured IDs, and the configuration then plans no
+// changes, nor does an import of the workflow. A changed transition is then an
+// in-place update.
+func TestAccWorkflowResource_createWithTransitions(t *testing.T) {
+	server := newWorkflowCreateServer(t, nil)
+	t.Setenv("ATLASSIAN_URL", server.URL)
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	const address = "atlassian_jira_workflow.test"
+	const name = "tf-test-workflow-copy"
+	config := transitionsFixtureConfigWith(name, "Done", mergedStatuses, mergedTransitions)
+	renamedTransition := transitionsFixtureConfigWith(name, "Finish", mergedStatuses, mergedTransitions)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			if _, creates := server.counts(); creates != 1 {
+				return fmt.Errorf("Jira got %d creates, want 1", creates)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionCreate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(address, "id", createdTransitionsID),
+					resource.TestCheckResourceAttr(address, "version.number", "0"),
+					resource.TestCheckResourceAttr(address, "statuses.#", "5"),
+					resource.TestCheckResourceAttr(address, "transitions.%", "6"),
+					resource.TestCheckResourceAttr(address, "transitions.11.type", "GLOBAL"),
+					resource.TestCheckResourceAttr(address, "transitions.31.from.#", "3"),
+					resource.TestCheckResourceAttr(address, "transitions.41.to", "10200"),
+					resource.TestCheckResourceAttr(address,
+						"transitions.21.conditions.groups.0.groups.0.rules.0.parameters.permissionKeys", "CLOSE_ISSUES"),
+					func(*terraform.State) error {
+						if validations, creates := server.counts(); validations != 1 || creates != 1 {
+							return fmt.Errorf("validations/creates = %d/%d, want 1/1", validations, creates)
+						}
+						ids, err := server.createdTransitionIDs()
+						if err != nil {
+							return err
+						}
+						if want := []string{"1", "11", "21", "31", "41", "51"}; !slices.Equal(ids, want) {
+							return fmt.Errorf("created transition IDs %v, want %v", ids, want)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+			{
+				Config:          config,
+				ResourceName:    address,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithID,
+				ImportStateId:   createdTransitionsID,
+			},
+			{
+				Config: renamedTransition,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(address, "id", createdTransitionsID),
+					resource.TestCheckResourceAttr(address, "transitions.31.name", "Finish"),
+					resource.TestCheckResourceAttr(address, "version.number", "1"),
+				),
+			},
+			{
+				Config:   renamedTransition,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+// TestAccWorkflowResource_createWithTransitionsRefused creates nothing when
+// Jira's validation finds an error, and reports what Jira found.
+func TestAccWorkflowResource_createWithTransitionsRefused(t *testing.T) {
+	server := newWorkflowCreateServer(t, []map[string]interface{}{
+		{"type": "TRANSITION", "code": "TRANSITION_REFERENCES_AN_UNKNOWN_STATUS_REFERENCE", "level": "ERROR",
+			"message": "Transition references an unknown status.", "elementReference": map[string]string{"transitionId": "51"}},
+	})
+	t.Setenv("ATLASSIAN_URL", server.URL)
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: transitionsFixtureConfigWith("tf-test-workflow-copy", "Done", mergedStatuses, mergedTransitions),
+				ExpectError: regexp.MustCompile(`(?s)Jira rejected the creation of workflow.*Nothing was created in Jira.*` +
+					`transition 51: Transition references an unknown status`),
+			},
+		},
+	})
+
+	if validations, creates := server.counts(); validations != 1 || creates != 0 {
+		t.Errorf("validations/creates = %d/%d, want 1/0", validations, creates)
+	}
+}
+
+// largeWorkflowConfig is a new workflow of 14 statuses, 20001 to 20014: an
+// initial transition into the first, a transition forward from each of the
+// first 12 to the next and one back, and a global transition into the last.
+func largeWorkflowConfig(name string) string {
+	var statuses, transitions strings.Builder
+	for i := 1; i <= 14; i++ {
+		fmt.Fprintf(&statuses, "%q, ", fmt.Sprint(20000+i))
+	}
+	transitions.WriteString(`
+    "1" = {
+      name = "Create"
+      type = "INITIAL"
+      to   = "20001"
+    }
+`)
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&transitions, `
+    "%d" = {
+      name = "Forward %d"
+      type = "DIRECTED"
+      from = ["%d"]
+      to   = "%d"
+    }
+
+    "%d" = {
+      name = "Back %d"
+      type = "DIRECTED"
+      from = ["%d"]
+      to   = "%d"
+    }
+`, 100+10*i, i, 20000+i, 20001+i, 300+10*i, i, 20001+i, 20000+i)
+	}
+	transitions.WriteString(`
+    "500" = {
+      name = "Canceled"
+      type = "GLOBAL"
+      to   = "20014"
+    }
+`)
+	return fmt.Sprintf(`
+resource "atlassian_jira_workflow" "test" {
+  name     = %q
+  statuses = [%s]
+
+  transitions = {%s  }
+}
+`, name, statuses.String(), transitions.String())
+}
+
+// TestAccWorkflowResource_createLargeWithTransitions creates a workflow of 14
+// statuses with back-edges and a global transition in one apply, and plans no
+// changes afterwards.
+func TestAccWorkflowResource_createLargeWithTransitions(t *testing.T) {
+	server := newWorkflowCreateServer(t, nil)
+	t.Setenv("ATLASSIAN_URL", server.URL)
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	const address = "atlassian_jira_workflow.test"
+	config := largeWorkflowConfig("tf-test-workflow-large")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(address, "statuses.#", "14"),
+					resource.TestCheckResourceAttr(address, "transitions.%", "26"),
+					resource.TestCheckResourceAttr(address, "transitions.500.type", "GLOBAL"),
+					resource.TestCheckResourceAttr(address, "transitions.420.from.0", "20013"),
+					resource.TestCheckResourceAttr(address, "transitions.420.to", "20012"),
+				),
+			},
+			{
+				Config:   config,
 				PlanOnly: true,
 			},
 		},

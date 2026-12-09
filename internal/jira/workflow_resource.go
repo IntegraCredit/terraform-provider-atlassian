@@ -66,28 +66,18 @@ type workflowCreateStatus struct {
 	StatusReference string `json:"statusReference"`
 }
 
+// workflowCreateItem is the workflow to create. Its transitions take the same
+// shape as in the bulk update.
 type workflowCreateItem struct {
-	Name        string                     `json:"name"`
-	Description string                     `json:"description,omitempty"`
-	Statuses    []workflowCreateStatusRef  `json:"statuses"`
-	Transitions []workflowCreateTransition `json:"transitions"`
+	Name        string                    `json:"name"`
+	Description string                    `json:"description,omitempty"`
+	Statuses    []workflowCreateStatusRef `json:"statuses"`
+	Transitions []workflowTransitionAPI   `json:"transitions"`
 }
 
 type workflowCreateStatusRef struct {
 	StatusReference string            `json:"statusReference"`
 	Properties      map[string]string `json:"properties"`
-}
-
-type workflowCreateTransition struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	Type              string            `json:"type"`
-	ToStatusReference string            `json:"toStatusReference"`
-	Links             []interface{}     `json:"links"`
-	Actions           []interface{}     `json:"actions"`
-	Validators        []interface{}     `json:"validators"`
-	Triggers          []interface{}     `json:"triggers"`
-	Properties        map[string]string `json:"properties"`
 }
 
 // workflowCreateResponse represents the POST /rest/api/3/workflows/create response.
@@ -129,8 +119,9 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"anything: a new " +
 			"`name`, because Jira's API cannot rename a workflow, and removing a status from a workflow " +
 			"that projects use, because Jira then needs status mappings, which this version does not send. " +
-			"A new workflow is created with its statuses and an initial transition into the first status; " +
-			"`transitions` must be left out of a new workflow's configuration.",
+			"A new workflow is created in one request with its statuses and its `transitions`, which keep " +
+			"their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets " +
+			"only an initial transition into the first status.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The entity ID (UUID) of the workflow.",
@@ -151,10 +142,11 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Default:     stringdefault.StaticString(""),
 			},
 			"statuses": schema.ListAttribute{
-				Description: "The IDs of the statuses the workflow uses. A new workflow's initial transition " +
-					"goes to the first. When the workflow is read, the order in state is kept if Jira holds " +
-					"the same statuses; an import takes Jira's order. A status can be added to a workflow in " +
-					"use; removing one from a workflow that projects use fails before Jira changes anything.",
+				Description: "The IDs of the statuses the workflow uses. When `transitions` is left out, a new " +
+					"workflow's initial transition goes to the first. When the workflow is read, the order in " +
+					"state is kept if Jira holds the same statuses; an import takes Jira's order. A status can " +
+					"be added to a workflow in use; removing one from a workflow that projects use fails " +
+					"before Jira changes anything.",
 				Required:    true,
 				ElementType: types.StringType,
 			},
@@ -194,19 +186,15 @@ func (r *workflowResource) Configure(_ context.Context, req resource.ConfigureRe
 	r.client = client
 }
 
+// Create makes the workflow, with its statuses and transitions, in one call to
+// POST /rest/api/3/workflows/create. Configured transitions are sent with
+// their IDs, converted as Update converts them, after Jira has validated the
+// request: a refused workflow is reported with each problem Jira finds, and
+// nothing is created.
 func (r *workflowResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan workflowResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	if !plan.Transitions.IsNull() && !plan.Transitions.IsUnknown() {
-		resp.Diagnostics.AddAttributeError(path.Root("transitions"),
-			"Creating a workflow with transitions is not supported yet",
-			"This version of the provider creates a workflow with its statuses and an initial transition "+
-				"only. Leave transitions out of the configuration to create the workflow, or import an "+
-				"existing workflow.")
 		return
 	}
 
@@ -222,13 +210,33 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	// Transitions left out of the configuration are unknown in the plan: the
+	// workflow then gets only an initial transition into the first status.
+	withTransitions := !plan.Transitions.IsNull() && !plan.Transitions.IsUnknown()
+	transitions := []workflowTransitionAPI{initialWorkflowTransition(statusIDs[0])}
+	if withTransitions {
+		var planned map[string]workflowTransitionValue
+		resp.Diagnostics.Append(plan.Transitions.ElementsAs(ctx, &planned, false)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		transitions = transitionsToAPI(planned, nil, nil)
+	}
+
 	statuses, err := r.getStatuses(ctx, statusIDs)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading workflow statuses", err.Error())
 		return
 	}
 
-	body := newWorkflowCreateRequest(plan.Name.ValueString(), plan.Description.ValueString(), statuses)
+	body := newWorkflowCreateRequest(plan.Name.ValueString(), plan.Description.ValueString(), statuses, transitions)
+
+	if withTransitions {
+		resp.Diagnostics.Append(r.validateCreate(ctx, body)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
 
 	var result workflowCreateResponse
 	err = r.client.Post(ctx, "/rest/api/3/workflows/create", body, &result)
@@ -245,7 +253,8 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 
 	plan.ID = types.StringValue(result.Workflows[0].ID)
 
-	// Read the workflow back for the values Jira sets: its transitions and version.
+	// Read the workflow back for the values Jira sets: its version, and its
+	// transitions as Jira stores them.
 	found, statusRefs, err := r.fetchWorkflow(ctx, workflowReadRequest{WorkflowIDs: []string{result.Workflows[0].ID}})
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading created workflow", err.Error())
@@ -298,11 +307,27 @@ func (r *workflowResource) getStatuses(ctx context.Context, ids []string) ([]sta
 	return statuses, nil
 }
 
+// initialWorkflowTransition is the one transition a new workflow gets when the
+// configuration leaves transitions out: it creates the issue in the first status.
+func initialWorkflowTransition(toStatusID string) workflowTransitionAPI {
+	return workflowTransitionAPI{
+		ID:                "1",
+		Name:              "Create",
+		Type:              "INITIAL",
+		ToStatusReference: toStatusID,
+		Links:             []workflowTransitionLinkAPI{},
+		Validators:        []workflowRuleAPI{},
+		Actions:           []workflowRuleAPI{},
+		Triggers:          []workflowRuleAPI{},
+		Properties:        map[string]string{},
+	}
+}
+
 // newWorkflowCreateRequest builds a global workflow that reuses existing
-// statuses. Each status's ID is its statusReference, which Jira accepts for
-// company-managed workflows. Like before, the only transition is the initial
-// one into the first status.
-func newWorkflowCreateRequest(name, description string, statuses []statusAPIItem) workflowCreateRequest {
+// statuses and has the given transitions. Each status's ID is its
+// statusReference, which Jira accepts for company-managed workflows, so the
+// transitions refer to statuses by ID.
+func newWorkflowCreateRequest(name, description string, statuses []statusAPIItem, transitions []workflowTransitionAPI) workflowCreateRequest {
 	createStatuses := make([]workflowCreateStatus, len(statuses))
 	statusRefs := make([]workflowCreateStatusRef, len(statuses))
 	for i, s := range statuses {
@@ -326,19 +351,59 @@ func newWorkflowCreateRequest(name, description string, statuses []statusAPIItem
 			Name:        name,
 			Description: description,
 			Statuses:    statusRefs,
-			Transitions: []workflowCreateTransition{{
-				ID:                "1",
-				Name:              "Create",
-				Type:              "INITIAL",
-				ToStatusReference: statuses[0].ID,
-				Links:             []interface{}{},
-				Actions:           []interface{}{},
-				Validators:        []interface{}{},
-				Triggers:          []interface{}{},
-				Properties:        map[string]string{},
-			}},
+			Transitions: transitions,
 		}},
 	}
+}
+
+// validateCreate has Jira check the create request without creating the
+// workflow. Jira's errors stop the create; its warnings are passed on.
+func (r *workflowResource) validateCreate(ctx context.Context, body workflowCreateRequest) diag.Diagnostics {
+	name := body.Workflows[0].Name
+	errs, diags, err := r.validateWorkflow(ctx, "/rest/api/3/workflows/create/validation", name, body)
+	if err != nil {
+		diags.AddError("Error validating workflow creation", "Nothing was created in Jira. "+err.Error())
+		return diags
+	}
+	if len(errs) > 0 {
+		diags.AddError(fmt.Sprintf("Jira rejected the creation of workflow %q", name),
+			"Nothing was created in Jira. "+workflowProblems(errs))
+	}
+	return diags
+}
+
+// validateWorkflow posts a create or update request to Jira's validation
+// endpoint at apiPath, which checks it without making it. It passes Jira's
+// warnings on as diagnostics and returns Jira's errors.
+func (r *workflowResource) validateWorkflow(ctx context.Context, apiPath, name string, payload interface{}) ([]workflowValidationError, diag.Diagnostics, error) {
+	var diags diag.Diagnostics
+	request := workflowValidationRequest{
+		Payload:           payload,
+		ValidationOptions: workflowValidationOptions{Levels: []string{"ERROR", "WARNING"}},
+	}
+	var result workflowValidationResponse
+	if err := r.client.Post(ctx, apiPath, request, &result); err != nil {
+		return nil, diags, err
+	}
+
+	var errs []workflowValidationError
+	for _, e := range result.Errors {
+		if e.Level == "WARNING" {
+			diags.AddWarning(fmt.Sprintf("Jira warns about workflow %q", name), e.String())
+			continue
+		}
+		errs = append(errs, e)
+	}
+	return errs, diags, nil
+}
+
+// workflowProblems lists Jira's validation errors for a diagnostic.
+func workflowProblems(errs []workflowValidationError) string {
+	problems := make([]string, len(errs))
+	for i, e := range errs {
+		problems[i] = "- " + e.String()
+	}
+	return "Jira found these problems:\n" + strings.Join(problems, "\n")
 }
 
 func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -603,36 +668,17 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 // provider does not support yet, so it gets an error of its own.
 func (r *workflowResource) validateUpdate(ctx context.Context, body workflowUpdateRequest, live *workflowReadItem,
 	liveIDs map[string]string, planned []string) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	request := workflowUpdateValidationRequest{
-		Payload:           body,
-		ValidationOptions: workflowValidationOptions{Levels: []string{"ERROR", "WARNING"}},
-	}
-	var result workflowValidationResponse
-	if err := r.client.Post(ctx, "/rest/api/3/workflows/update/validation", request, &result); err != nil {
+	errs, diags, err := r.validateWorkflow(ctx, "/rest/api/3/workflows/update/validation", live.Name, body)
+	if err != nil {
 		diags.AddError("Error validating workflow update", "Nothing was changed in Jira. "+err.Error())
 		return diags
 	}
-
-	var problems []string
-	needsMappings := false
-	for _, e := range result.Errors {
-		if e.Level == "WARNING" {
-			diags.AddWarning(fmt.Sprintf("Jira warns about workflow %q", live.Name), e.String())
-			continue
-		}
-		if e.Type == "STATUS_MAPPING" {
-			needsMappings = true
-		}
-		problems = append(problems, "- "+e.String())
-	}
-	if len(problems) == 0 {
+	if len(errs) == 0 {
 		return diags
 	}
 
-	jiraSaid := "Jira found these problems:\n" + strings.Join(problems, "\n")
-	if needsMappings {
+	jiraSaid := workflowProblems(errs)
+	if slices.ContainsFunc(errs, func(e workflowValidationError) bool { return e.Type == "STATUS_MAPPING" }) {
 		diags.AddAttributeError(path.Root("statuses"),
 			"Removing a status from a workflow in use is not supported yet",
 			fmt.Sprintf("The update removes the statuses %s from workflow %q. Projects use the workflow, "+

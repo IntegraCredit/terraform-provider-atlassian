@@ -3,6 +3,9 @@ package jira_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -353,6 +356,306 @@ func TestIntegrationWorkflowResource_importTransitions(t *testing.T) {
 				ImportStateIdFunc: func(*terraform.State) (string, error) {
 					return workflowID, nil
 				},
+			},
+		},
+	})
+}
+
+// createTestConfig creates five statuses, one at a time, and in the same
+// apply a workflow with its transitions: an initial transition with a
+// validator, directed transitions with three levels of conditions, a post
+// function and a property, back-edges from review and doing, and a global
+// transition to canceled. With invalid, it adds a second workflow whose
+// transition goes to a status the workflow does not have.
+func createTestConfig(name, description string, invalid bool) string {
+	config := transitionsTestStatusesConfig(name) + fmt.Sprintf(`
+resource "atlassian_jira_status" "review" {
+  name            = "%[1]s-review"
+  description     = ""
+  status_category = "IN_PROGRESS"
+  depends_on      = [atlassian_jira_status.done]
+}
+
+resource "atlassian_jira_status" "canceled" {
+  name            = "%[1]s-canceled"
+  description     = ""
+  status_category = "DONE"
+  depends_on      = [atlassian_jira_status.review]
+}
+
+locals {
+  restrict_empty = {
+    accountIds            = ""
+    roleIds               = ""
+    groupIds              = ""
+    groupCustomFields     = ""
+    allowUserCustomFields = ""
+    denyUserCustomFields  = ""
+  }
+}
+
+resource "atlassian_jira_workflow" "test" {
+  name        = %[1]q
+  description = %[2]q
+  statuses = [
+    atlassian_jira_status.todo.id,
+    atlassian_jira_status.doing.id,
+    atlassian_jira_status.review.id,
+    atlassian_jira_status.done.id,
+    atlassian_jira_status.canceled.id,
+  ]
+
+  transitions = {
+    "1" = {
+      name = "Create"
+      type = "INITIAL"
+      to   = atlassian_jira_status.todo.id
+      validators = [{
+        rule_key   = "system:check-permission-validator"
+        parameters = { permissionKey = "CREATE_ISSUES" }
+      }]
+    }
+
+    "11" = {
+      name = "Start progress"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.todo.id]
+      to   = atlassian_jira_status.doing.id
+      conditions = {
+        operation = "ALL"
+        rules = [{
+          rule_key   = "system:restrict-issue-transition"
+          parameters = merge(local.restrict_empty, { permissionKeys = "TRANSITION_ISSUES" })
+        }]
+        groups = [{
+          operation = "ANY"
+          rules = [{
+            rule_key   = "system:restrict-issue-transition"
+            parameters = merge(local.restrict_empty, { permissionKeys = "RESOLVE_ISSUES" })
+          }]
+          groups = [{
+            operation = "ALL"
+            rules = [{
+              rule_key   = "system:restrict-issue-transition"
+              parameters = merge(local.restrict_empty, { permissionKeys = "CLOSE_ISSUES" })
+            }]
+          }]
+        }]
+      }
+      properties = { "tf-acc-test.marker" = "start" }
+    }
+
+    "21" = {
+      name = "Request review"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.doing.id]
+      to   = atlassian_jira_status.review.id
+    }
+
+    "31" = {
+      name        = "Changes requested"
+      description = "Back to work"
+      type        = "DIRECTED"
+      from        = [atlassian_jira_status.review.id]
+      to          = atlassian_jira_status.doing.id
+    }
+
+    "41" = {
+      name = "Approve"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.review.id]
+      to   = atlassian_jira_status.done.id
+      validators = [{
+        rule_key   = "system:check-permission-validator"
+        parameters = { permissionKey = "RESOLVE_ISSUES" }
+      }]
+      actions = [{
+        rule_key   = "system:update-field"
+        parameters = { field = "resolution", value = "10000", mode = "replace" }
+      }]
+    }
+
+    "51" = {
+      name = "Stop progress"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.doing.id, atlassian_jira_status.review.id]
+      to   = atlassian_jira_status.todo.id
+    }
+
+    "61" = {
+      name = "Cancel"
+      type = "GLOBAL"
+      to   = atlassian_jira_status.canceled.id
+    }
+  }
+}
+`, name, description)
+	if !invalid {
+		return config
+	}
+	return config + fmt.Sprintf(`
+resource "atlassian_jira_workflow" "invalid" {
+  name     = "%s-invalid"
+  statuses = [atlassian_jira_status.todo.id]
+
+  transitions = {
+    "1" = {
+      name = "Create"
+      type = "INITIAL"
+      to   = atlassian_jira_status.todo.id
+    }
+
+    "11" = {
+      name = "Finish"
+      type = "DIRECTED"
+      from = [atlassian_jira_status.todo.id]
+      to   = atlassian_jira_status.done.id
+    }
+  }
+}
+`, name)
+}
+
+// workflowIDByName returns the entity ID of the workflow with the given name,
+// or "" when there is none.
+func workflowIDByName(client *atlassian.Client, name string) (string, error) {
+	var result struct {
+		Workflows []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"workflows"`
+	}
+	status, err := client.PostWithStatus(context.Background(), "/rest/api/3/workflows",
+		map[string][]string{"workflowNames": {name}}, &result)
+	if err != nil {
+		return "", fmt.Errorf("reading workflow %q: %w", name, err)
+	}
+	if status == http.StatusNotFound {
+		return "", nil
+	}
+	for _, wf := range result.Workflows {
+		if wf.Name == name {
+			return wf.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// TestIntegrationWorkflowResource_createTransitions creates statuses and a
+// workflow with its transitions in one apply. Jira keeps the configured
+// transition IDs and gives each rule an ID, the configuration then plans no
+// changes, and neither does an import of the workflow by ID. A workflow whose
+// transition goes to a status it does not have fails Jira's validation, and
+// nothing is created.
+func TestIntegrationWorkflowResource_createTransitions(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	description := fmt.Sprintf("Integration test workflow created with transitions (run %s)", testutil.RunID())
+	const address = "atlassian_jira_workflow.test"
+
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
+
+	// Delete the workflows if a failed step left them out of state. Destroy
+	// deletes the valid one otherwise, and then this finds nothing.
+	t.Cleanup(func() {
+		for _, name := range []string{rName, rName + "-invalid"} {
+			id, err := workflowIDByName(client, name)
+			if err != nil {
+				t.Logf("cleanup: %s", err)
+				continue
+			}
+			if id == "" {
+				continue
+			}
+			if _, err := client.DeleteWithStatus(context.Background(),
+				"/rest/api/3/workflow/"+atlassian.PathEscape(id)); err != nil {
+				t.Logf("cleanup: deleting workflow %s: %s", id, err)
+			}
+		}
+	})
+
+	config := createTestConfig(rName, description, false)
+
+	// createdAsConfigured checks the workflow as Jira holds it: the configured
+	// transition IDs, a global transition, and an ID for every rule.
+	createdAsConfigured := func(s *terraform.State) error {
+		id := s.RootModule().Resources[address].Primary.ID
+		raw, err := readRawWorkflow(id)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for _, tr := range raw["transitions"].([]interface{}) {
+			ids = append(ids, tr.(map[string]interface{})["id"].(string))
+		}
+		slices.Sort(ids)
+		if want := []string{"1", "11", "21", "31", "41", "51", "61"}; !slices.Equal(ids, want) {
+			return fmt.Errorf("transition IDs %v, want %v", ids, want)
+		}
+		if got := raw.transition("61")["type"]; got != "GLOBAL" {
+			return fmt.Errorf("transition 61 type %v, want GLOBAL", got)
+		}
+		for _, tid := range []string{"1", "11", "41"} {
+			rules := ruleIDs(raw.transition(tid))
+			if len(rules) == 0 || slices.Contains(rules, "") {
+				return fmt.Errorf("transition %s rule IDs %v, want an ID for every rule", tid, rules)
+			}
+		}
+		t.Logf("created workflow %s version %v, status layouts %v", id, raw.versionNumber(), raw.statusLayouts())
+		return nil
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckWorkflowDestroyed,
+		Steps: []resource.TestStep{
+			// The statuses and the workflow with its transitions, in one apply.
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(address, "id"),
+					resource.TestCheckResourceAttrSet(address, "version.number"),
+					resource.TestCheckResourceAttr(address, "statuses.#", "5"),
+					resource.TestCheckResourceAttr(address, "transitions.%", "7"),
+					resource.TestCheckResourceAttrPair(address, "transitions.61.to", "atlassian_jira_status.canceled", "id"),
+					resource.TestCheckResourceAttrPair(address, "transitions.31.to", "atlassian_jira_status.doing", "id"),
+					resource.TestCheckResourceAttr(address, "transitions.51.from.#", "2"),
+					resource.TestCheckResourceAttr(address,
+						"transitions.11.conditions.groups.0.groups.0.rules.0.parameters.permissionKeys", "CLOSE_ISSUES"),
+					createdAsConfigured,
+				),
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+			// An import block by ID plans the import and nothing else.
+			{
+				Config:          config,
+				ResourceName:    address,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithID,
+			},
+			// A transition to a status the workflow does not have fails Jira's validation.
+			{
+				Config:      createTestConfig(rName, description, true),
+				ExpectError: regexp.MustCompile(`Jira rejected the creation of workflow`),
+			},
+			{
+				PreConfig: func() {
+					id, err := workflowIDByName(client, rName+"-invalid")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if id != "" {
+						t.Fatalf("workflow %s-invalid was created as %s", rName, id)
+					}
+				},
+				Config:   config,
+				PlanOnly: true,
 			},
 		},
 	})
