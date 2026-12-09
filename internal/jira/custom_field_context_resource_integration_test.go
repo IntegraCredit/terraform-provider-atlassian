@@ -1,0 +1,334 @@
+package jira_test
+
+import (
+	"fmt"
+	"regexp"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
+)
+
+// Contexts and options live on a custom field, so deleting the field deletes them. The
+// atlassian_jira_custom_field sweeper removes leftover tf-acc-test- fields, and with
+// them every context and option these tests create.
+
+const (
+	testIntegrationSelectType     = "com.atlassian.jira.plugin.system.customfieldtypes:select"
+	testIntegrationSelectSearcher = "com.atlassian.jira.plugin.system.customfieldtypes:multiselectsearcher"
+)
+
+// testIntegrationSelectFieldConfig declares a single-select custom field named rName.
+func testIntegrationSelectFieldConfig(rName string) string {
+	return fmt.Sprintf(`
+resource "atlassian_jira_custom_field" "test" {
+  name         = %q
+  description  = "Integration test select field (run %s)"
+  type         = %q
+  searcher_key = %q
+}
+`, rName, testutil.RunID(), testIntegrationSelectType, testIntegrationSelectSearcher)
+}
+
+// testIntegrationContextProjectsConfig declares two projects and an issue type.
+func testIntegrationContextProjectsConfig(rName, keyPrefix, leadAccountID string) string {
+	return fmt.Sprintf(`
+resource "atlassian_jira_project" "a" {
+  key              = "%sA"
+  name             = "%s-a"
+  project_type_key = "software"
+  lead_account_id  = %q
+}
+
+resource "atlassian_jira_project" "b" {
+  key              = "%sB"
+  name             = "%s-b"
+  project_type_key = "software"
+  lead_account_id  = %q
+}
+
+resource "atlassian_jira_issue_type" "test" {
+  name = %q
+  type = "standard"
+}
+`, keyPrefix, rName, leadAccountID, keyPrefix, rName, leadAccountID, rName)
+}
+
+func testCheckCustomFieldContextTestDestroyed(s *terraform.State) error {
+	if err := testCheckCustomFieldDestroyed(s); err != nil {
+		return err
+	}
+	return testCheckProjectDestroyed(s)
+}
+
+// TestIntegrationCustomFieldContextResource_basic creates a context for one project and
+// issue type, then moves it to another project and every issue type in place, which
+// adds the new project before it removes the old one. It also imports the context.
+func TestIntegrationCustomFieldContextResource_basic(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	keyPrefix := "TFC" + acctest.RandStringFromCharSet(4, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	leadAccountID := testIntegrationProjectLeadAccountID(t)
+
+	const addr = "atlassian_jira_custom_field_context.test"
+	base := testIntegrationSelectFieldConfig(rName) + testIntegrationContextProjectsConfig(rName, keyPrefix, leadAccountID)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckCustomFieldContextTestDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: base + fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context" "test" {
+  field_id       = atlassian_jira_custom_field.test.id
+  name           = "%s-ctx"
+  description    = "Project A, one issue type"
+  project_ids    = [atlassian_jira_project.a.id]
+  issue_type_ids = [atlassian_jira_issue_type.test.id]
+}
+`, rName),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(addr, "context_id"),
+					resource.TestCheckResourceAttr(addr, "description", "Project A, one issue type"),
+					resource.TestCheckResourceAttr(addr, "project_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair(addr, "project_ids.*", "atlassian_jira_project.a", "id"),
+					resource.TestCheckResourceAttr(addr, "issue_type_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair(addr, "issue_type_ids.*", "atlassian_jira_issue_type.test", "id"),
+				),
+			},
+			{
+				Config: base + fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context" "test" {
+  field_id    = atlassian_jira_custom_field.test.id
+  name        = "%s-ctx-upd"
+  project_ids = [atlassian_jira_project.b.id]
+}
+`, rName),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "name", rName+"-ctx-upd"),
+					resource.TestCheckResourceAttr(addr, "description", ""),
+					resource.TestCheckResourceAttr(addr, "project_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair(addr, "project_ids.*", "atlassian_jira_project.b", "id"),
+					resource.TestCheckResourceAttr(addr, "issue_type_ids.#", "0"),
+				),
+			},
+			{
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestIntegrationCustomFieldContextResource_adoptDefault imports the global context
+// Jira creates with a field, changes its description, then renames it. The field exists
+// before the import step, so the data source is read at plan time and the import block
+// gets a known ID. Limiting the global context to a project fails at plan time, and
+// destroying it leaves it to be deleted with the field, because Jira refuses both.
+func TestIntegrationCustomFieldContextResource_adoptDefault(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	keyPrefix := "TFC" + acctest.RandStringFromCharSet(4, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	leadAccountID := testIntegrationProjectLeadAccountID(t)
+
+	const addr = "atlassian_jira_custom_field_context.test"
+	base := testIntegrationSelectFieldConfig(rName) + testIntegrationContextProjectsConfig(rName, keyPrefix, leadAccountID)
+	defaultName := "Default field context for " + rName
+
+	renamed := func(projects string) string {
+		return base + fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context" "test" {
+  field_id    = atlassian_jira_custom_field.test.id
+  name        = "%s-all"
+  project_ids = %s
+}
+`, rName, projects)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckCustomFieldContextTestDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: base,
+			},
+			{
+				Config: base + fmt.Sprintf(`
+data "atlassian_jira_custom_field_context" "default" {
+  field_id = atlassian_jira_custom_field.test.id
+  name     = %q
+}
+
+import {
+  to = atlassian_jira_custom_field_context.test
+  id = data.atlassian_jira_custom_field_context.default.id
+}
+
+resource "atlassian_jira_custom_field_context" "test" {
+  field_id    = atlassian_jira_custom_field.test.id
+  name        = %q
+  description = "Every project without its own context"
+}
+`, defaultName, defaultName),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "context_id", "data.atlassian_jira_custom_field_context.default", "context_id"),
+					resource.TestCheckResourceAttr(addr, "description", "Every project without its own context"),
+					resource.TestCheckResourceAttr(addr, "project_ids.#", "0"),
+				),
+			},
+			{
+				Config: renamed(`[]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "name", rName+"-all"),
+					resource.TestCheckResourceAttr(addr, "description", ""),
+				),
+			},
+			{
+				Config:      renamed(`[atlassian_jira_project.a.id]`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Global context cannot be limited to projects`),
+			},
+		},
+	})
+}
+
+// TestIntegrationCustomFieldContextOptionsResource_basic puts options on a field's
+// default context, reorders, disables, adds and removes them, imports them, and reads
+// them back through the data source.
+func TestIntegrationCustomFieldContextOptionsResource_basic(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+
+	const addr = "atlassian_jira_custom_field_context_options.test"
+	base := testIntegrationSelectFieldConfig(rName) + fmt.Sprintf(`
+data "atlassian_jira_custom_field_context" "default" {
+  field_id = atlassian_jira_custom_field.test.id
+  name     = "Default field context for %s"
+}
+`, rName)
+
+	options := func(list string) string {
+		return base + fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context_options" "test" {
+  field_id   = atlassian_jira_custom_field.test.id
+  context_id = data.atlassian_jira_custom_field_context.default.context_id
+  options    = %s
+}
+
+data "atlassian_jira_custom_field_context" "after" {
+  field_id   = atlassian_jira_custom_field.test.id
+  name       = "Default field context for %s"
+  depends_on = [atlassian_jira_custom_field_context_options.test]
+}
+`, list, rName)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckCustomFieldDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: options(`[
+    { value = "S" },
+    { value = "M" },
+    { value = "L" },
+  ]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "options.#", "3"),
+					resource.TestCheckResourceAttr(addr, "options.0.value", "S"),
+					resource.TestCheckResourceAttr(addr, "options.2.value", "L"),
+					resource.TestCheckResourceAttrSet(addr, "option_ids.M"),
+				),
+			},
+			{
+				Config: options(`[
+    { value = "L" },
+    { value = "S", disabled = true },
+    { value = "M" },
+  ]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "options.0.value", "L"),
+					resource.TestCheckResourceAttr(addr, "options.1.value", "S"),
+					resource.TestCheckResourceAttr(addr, "options.1.disabled", "true"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.after", "options.0.value", "L"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.after", "options.1.disabled", "true"),
+				),
+			},
+			{
+				Config: options(`[
+    { value = "XL" },
+    { value = "L" },
+    { value = "S", disabled = true },
+  ]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "options.#", "3"),
+					resource.TestCheckResourceAttr(addr, "options.0.value", "XL"),
+					resource.TestCheckResourceAttrSet(addr, "option_ids.XL"),
+					resource.TestCheckNoResourceAttr(addr, "option_ids.M"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.after", "options.#", "3"),
+				),
+			},
+			{
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestIntegrationCustomFieldContextDataSource_fieldWithoutOptions reads the default
+// context of a text field. Jira answers its options request with 400, and the data
+// source reports an empty list.
+func TestIntegrationCustomFieldContextDataSource_fieldWithoutOptions(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+
+	const addr = "data.atlassian_jira_custom_field_context.test"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckCustomFieldDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "atlassian_jira_custom_field" "test" {
+  name         = %q
+  type         = "com.atlassian.jira.plugin.system.customfieldtypes:textfield"
+  searcher_key = %q
+}
+
+data "atlassian_jira_custom_field_context" "test" {
+  field_id = atlassian_jira_custom_field.test.id
+  name     = "Default field context for %s"
+}
+`, rName, testIntegrationTextSearcher, rName),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(addr, "context_id"),
+					resource.TestCheckResourceAttr(addr, "project_ids.#", "0"),
+					resource.TestCheckResourceAttr(addr, "issue_type_ids.#", "0"),
+					resource.TestCheckResourceAttr(addr, "options.#", "0"),
+				),
+			},
+		},
+	})
+}
