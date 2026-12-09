@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.12](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.11...v0.1.12) (2026-12-09)
+
+
+### Features
+
+* manage custom field contexts and their options ([b191da4](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/b191da41e9998225af7f87d0b1774c9d58d41cd7))
+* manage custom field contexts and their options ([c38590d](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/c38590d57bccfbd8b609635af7b4a48e42bac29a))
+
+
+### Bug Fixes
+
+* batch option writes and delete cascading options first ([a19b297](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/a19b2972bfeb0c776341435bc26c7609c5e17e34))
+* refuse hidden option deletes and follow Jira's context rules ([4c274d9](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/4c274d9dd28c403b85ee54ecfc4747a6b5488189))
+
 ## [0.1.11](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.10...v0.1.11) (2026-12-07)
 
 
