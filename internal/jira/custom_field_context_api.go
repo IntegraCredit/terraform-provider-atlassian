@@ -21,6 +21,14 @@ type customFieldContextAPIResponse struct {
 	IsAnyIssueType  bool   `json:"isAnyIssueType"`
 }
 
+// isFieldGlobal reports whether the context applies to every project and every issue
+// type. Jira calls it the global context of the field: a field has at most one, and
+// Jira refuses to delete it or limit it to projects. A context for every project but
+// only some issue types has neither restriction.
+func (c customFieldContextAPIResponse) isFieldGlobal() bool {
+	return c.IsGlobalContext && c.IsAnyIssueType
+}
+
 // customFieldContext is a context with the projects and issue types it applies to.
 // Both lists are empty when the context applies to all of them.
 type customFieldContext struct {
@@ -163,6 +171,36 @@ func readCustomFieldContext(ctx context.Context, client *atlassian.Client, field
 	slices.Sort(result.ProjectIDs)
 	slices.Sort(result.IssueTypeIDs)
 	return result, true, nil
+}
+
+// allProjectsClash returns another context of the field that applies to every project
+// and shares an issue type with issueTypeIDs, where empty means every issue type. Jira
+// refuses two such contexts. A context for every issue type clashes only with another
+// one for every issue type. It returns "" when there is no clash.
+func allProjectsClash(ctx context.Context, client *atlassian.Client, fieldID, contextID string, issueTypeIDs []string) (string, error) {
+	contexts, _, err := listCustomFieldContexts(ctx, client, fieldID)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range contexts {
+		if c.ID == contextID || !c.IsGlobalContext {
+			continue
+		}
+		switch {
+		case len(issueTypeIDs) == 0 && c.IsAnyIssueType:
+			return c.ID, nil
+		case len(issueTypeIDs) == 0 || c.IsAnyIssueType:
+			continue
+		}
+		other, found, err := readCustomFieldContext(ctx, client, fieldID, c.ID)
+		if err != nil {
+			return "", err
+		}
+		if found && slices.ContainsFunc(other.IssueTypeIDs, func(id string) bool { return slices.Contains(issueTypeIDs, id) }) {
+			return c.ID, nil
+		}
+	}
+	return "", nil
 }
 
 // readCustomFieldContextOptions returns the first-level options of a context in Jira's

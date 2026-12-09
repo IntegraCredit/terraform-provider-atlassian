@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_custom_field_context Resource"
 subcategory: ""
 description: |-
-    Manages a context of a Jira Cloud custom field. A context decides which projects and issue types the field applies to, and holds its options and default value. Jira creates a global context named Default field context for <field name> with every new custom field. Fields made before Jira changed that name have Default Configuration Scheme for <field name> instead. Jira does not let a global context be deleted or limited to projects. To give some projects their own options, add a context for those projects: the global context then applies only to the other projects. To manage the global context's name and description, import it: find its ID with the atlassian_jira_custom_field_context data source. The data source finds a context by name, so remove it and the import block after the first apply, before you rename the context. Destroying this resource deletes a project context and its options. A global context is only removed from the state, and stays in Jira until its field is deleted. To stop managing a project context and keep it, use a removed block with destroy = false.
+    Manages a context of a Jira Cloud custom field. A context decides which projects and issue types the field applies to, and holds its options and default value. Jira creates a global context, which applies to every project and every issue type, with every new custom field. Jira does not let the global context be deleted or limited to projects. To give some projects their own options, add a context for those projects: the global context then applies only to the other projects. To manage the global context's name and description, import it: find its ID with the atlassian_jira_custom_field_context data source and global = true. Destroying this resource deletes the context and its options. The global context is only removed from the state, and stays in Jira until its field is deleted. To stop managing a context and keep it, use a removed block with destroy = false.
 ---
 
 # atlassian_jira_custom_field_context (Resource)
 
-Manages a context of a Jira Cloud custom field. A context decides which projects and issue types the field applies to, and holds its options and default value. Jira creates a global context named `Default field context for <field name>` with every new custom field. Fields made before Jira changed that name have `Default Configuration Scheme for <field name>` instead. Jira does not let a global context be deleted or limited to projects. To give some projects their own options, add a context for those projects: the global context then applies only to the other projects. To manage the global context's name and description, import it: find its ID with the `atlassian_jira_custom_field_context` data source. The data source finds a context by name, so remove it and the `import` block after the first apply, before you rename the context. Destroying this resource deletes a project context and its options. A global context is only removed from the state, and stays in Jira until its field is deleted. To stop managing a project context and keep it, use a `removed` block with `destroy = false`.
+Manages a context of a Jira Cloud custom field. A context decides which projects and issue types the field applies to, and holds its options and default value. Jira creates a global context, which applies to every project and every issue type, with every new custom field. Jira does not let the global context be deleted or limited to projects. To give some projects their own options, add a context for those projects: the global context then applies only to the other projects. To manage the global context's name and description, import it: find its ID with the `atlassian_jira_custom_field_context` data source and `global = true`. Destroying this resource deletes the context and its options. The global context is only removed from the state, and stays in Jira until its field is deleted. To stop managing a context and keep it, use a `removed` block with `destroy = false`.
 
 ## Example Usage
 
@@ -28,11 +28,9 @@ resource "atlassian_jira_custom_field_context" "size_epics" {
 
 # Manage the global context Jira created with the field. It applies to every project
 # without its own context. Jira does not let it be deleted or limited to projects.
-# Once it is imported, remove the data source and the import block before renaming
-# it, because the data source finds it by name.
 data "atlassian_jira_custom_field_context" "size_default" {
   field_id = atlassian_jira_custom_field.size.id
-  name     = "Default field context for Size"
+  global   = true
 }
 
 import {
@@ -59,7 +57,7 @@ resource "atlassian_jira_custom_field_context" "size_default" {
 
 - `description` (String) The description of the context.
 - `issue_type_ids` (Set of String) The IDs of the issue types the context applies to. Empty, the default, means every issue type.
-- `project_ids` (Set of String) The IDs of the projects the context applies to. Empty, the default, means a global context, which applies to every project that no other context of the field names. Jira creates one with every field and refuses a second one for the same issue types, so leave this empty only for that context. Jira does not let a global context be limited to projects, or a project context lose its last project while a global context exists.
+- `project_ids` (Set of String) The IDs of the projects the context applies to. Empty, the default, means every project that no other context of the field names. Jira refuses two contexts for every project that share an issue type, and the field's global context already covers every issue type, so leave this empty only for the global context or with `issue_type_ids` no other such context has. Jira does not let the global context be limited to projects. A plan that does either fails.
 
 ### Read-Only
 

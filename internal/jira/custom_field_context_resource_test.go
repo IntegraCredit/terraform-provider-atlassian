@@ -95,12 +95,10 @@ func TestAccCustomFieldContextResource_basic(t *testing.T) {
 }
 
 // TestAccCustomFieldContextResource_adoptDefault imports the global context Jira
-// creates with a field, found through the data source by its default name, and changes
-// its description. A second step drops the lookup and the import block, then renames
-// the context: the data source finds the context by name, so it must go first. A plan
-// that limits the global context to projects fails, and destroying it leaves it in
-// Jira, as Jira refuses both. A new field_id with projects is allowed: it replaces the
-// global context with a project context on the other field.
+// creates with a field, found through the data source with `global = true`, and renames
+// it. A plan that limits the global context to projects fails, and destroying it leaves
+// it in Jira, as Jira refuses both. A new field_id with projects is allowed: it replaces
+// the global context with a project context on the other field.
 func TestAccCustomFieldContextResource_adoptDefault(t *testing.T) {
 	fake := useFakeContexts(t)
 	defaultID := fake.AddField(testContextFieldID, "Size")
@@ -112,7 +110,7 @@ func TestAccCustomFieldContextResource_adoptDefault(t *testing.T) {
 	adopt := fmt.Sprintf(`
 data "atlassian_jira_custom_field_context" "default" {
   field_id = %q
-  name     = "Default field context for Size"
+  global   = true
 }
 
 import {
@@ -122,7 +120,7 @@ import {
 
 resource "atlassian_jira_custom_field_context" "t" {
   field_id    = %q
-  name        = "Default field context for Size"
+  name        = "Size: all projects"
   description = "Sizes for every project without its own context."
 }
 `, testContextFieldID, testContextFieldID)
@@ -146,12 +144,8 @@ resource "atlassian_jira_custom_field_context" "t" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(addr, "context_id", defaultID),
 					resource.TestCheckResourceAttr(addr, "description", "Sizes for every project without its own context."),
-					testAccCheckFakeContext(fake, defaultID, "Default field context for Size"),
+					testAccCheckFakeContext(fake, defaultID, "Size: all projects"),
 				),
-			},
-			{
-				Config: testAccCustomFieldContextConfig("Size: all projects", `[]`, `[]`),
-				Check:  testAccCheckFakeContext(fake, defaultID, "Size: all projects"),
 			},
 			{
 				Config:      testAccCustomFieldContextConfig("Size: all projects", `["10001"]`, `[]`),
@@ -179,6 +173,120 @@ resource "atlassian_jira_custom_field_context" "t" {
 			},
 		},
 	})
+}
+
+// testAccCheckOnlyDefaultContext checks that the field has only its default context
+// left, so destroy deleted the others.
+func testAccCheckOnlyDefaultContext(fake *jira.FakeCustomFieldContexts, defaultID string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		if got := fake.ContextIDs(testContextFieldID); !slices.Equal(got, []string{defaultID}) {
+			return fmt.Errorf("contexts after destroy = %q, want only the default %s", got, defaultID)
+		}
+		return nil
+	}
+}
+
+// TestAccCustomFieldContextResource_projectsDeletedInJira covers a context whose only
+// project is deleted in Jira. Jira keeps it, with no projects and not global. Terraform
+// can give it a project again, and destroy deletes it rather than leaving it as the
+// global context.
+func TestAccCustomFieldContextResource_projectsDeletedInJira(t *testing.T) {
+	fake := useFakeContexts(t)
+	defaultID := fake.AddField(testContextFieldID, "Size")
+
+	const addr = "atlassian_jira_custom_field_context.t"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckOnlyDefaultContext(fake, defaultID),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCustomFieldContextConfig("Size: DEV", `["10001"]`, `[]`),
+			},
+			{
+				PreConfig: func() { fake.DropProject("10001") },
+				Config:    testAccCustomFieldContextConfig("Size: DEV", `["10002"]`, `[]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.TestCheckTypeSetElemAttr(addr, "project_ids.*", "10002"),
+			},
+			{
+				PreConfig: func() { fake.DropProject("10002") },
+				Config:    testAccCustomFieldContextConfig("Size: DEV", `["10002"]`, `[]`),
+				Destroy:   true,
+			},
+		},
+	})
+}
+
+// TestAccCustomFieldContextResource_lastProjectForSomeIssueTypes removes the last project
+// of a context for one issue type. It then applies to every project for that issue type,
+// which the global context, for every issue type, does not clash with. Unlike the global
+// context, it can get projects again and be deleted.
+func TestAccCustomFieldContextResource_lastProjectForSomeIssueTypes(t *testing.T) {
+	fake := useFakeContexts(t)
+	defaultID := fake.AddField(testContextFieldID, "Size")
+
+	const addr = "atlassian_jira_custom_field_context.t"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckOnlyDefaultContext(fake, defaultID),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCustomFieldContextConfig("Size: epics", `["10001"]`, `["10000"]`),
+			},
+			{
+				Config: testAccCustomFieldContextConfig("Size: epics", `[]`, `["10000"]`),
+				Check:  resource.TestCheckResourceAttr(addr, "project_ids.#", "0"),
+			},
+			{
+				Config: testAccCustomFieldContextConfig("Size: epics", `["10002"]`, `["10000"]`),
+				Check:  resource.TestCheckTypeSetElemAttr(addr, "project_ids.*", "10002"),
+			},
+		},
+	})
+}
+
+// TestAccCustomFieldContextResource_lastProjectClash fails the plan that removes a
+// context's last project when another context already applies to every project for an
+// issue type it has: the global context for every issue type, or a context for one.
+func TestAccCustomFieldContextResource_lastProjectClash(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		issueTypes string
+		seed       func(fake *jira.FakeCustomFieldContexts)
+	}{
+		{name: "global context", issueTypes: `[]`},
+		{name: "context for one issue type", issueTypes: `["10000", "10003"]`, seed: func(fake *jira.FakeCustomFieldContexts) {
+			fake.AddContext(testContextFieldID, "Size: all epics", nil, []string{"10000"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := useFakeContexts(t)
+			fake.AddField(testContextFieldID, "Size")
+			if tc.seed != nil {
+				tc.seed(fake)
+			}
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: testAccCustomFieldContextConfig("Size: DEV", `["10001"]`, tc.issueTypes),
+					},
+					{
+						Config:      testAccCustomFieldContextConfig("Size: DEV", `[]`, tc.issueTypes),
+						PlanOnly:    true,
+						ExpectError: regexp.MustCompile(`Context cannot apply to every project`),
+					},
+				},
+			})
+		})
+	}
 }
 
 func testAccCheckFakeContext(fake *jira.FakeCustomFieldContexts, contextID, wantName string, wantProjects ...string) resource.TestCheckFunc {
@@ -340,7 +448,12 @@ data "atlassian_jira_custom_field_context" "scoped" {
   field_id = %q
   name     = "DEV"
 }
-`, testContextFieldID, testContextFieldID),
+
+data "atlassian_jira_custom_field_context" "global" {
+  field_id = %q
+  global   = true
+}
+`, testContextFieldID, testContextFieldID, testContextFieldID),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(addr, "id", testContextFieldID+"/"+defaultID),
 					resource.TestCheckResourceAttr(addr, "context_id", defaultID),
@@ -353,7 +466,122 @@ data "atlassian_jira_custom_field_context" "scoped" {
 					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.scoped", "context_id", scopedID),
 					resource.TestCheckTypeSetElemAttr("data.atlassian_jira_custom_field_context.scoped", "project_ids.*", "10001"),
 					resource.TestCheckTypeSetElemAttr("data.atlassian_jira_custom_field_context.scoped", "issue_type_ids.*", "10000"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.global", "context_id", defaultID),
+					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.global", "name", "Default field context for Size"),
 				),
+			},
+		},
+	})
+}
+
+// TestAccCustomFieldContextDataSource_lookupErrors fails when a name matches more than
+// one context, which Jira allows, and when the lookup sets neither or both of name and
+// global.
+func TestAccCustomFieldContextDataSource_lookupErrors(t *testing.T) {
+	fake := useFakeContexts(t)
+	fake.AddField(testContextFieldID, "Size")
+	fake.AddContext(testContextFieldID, "Size: teams", []string{"10001"}, nil)
+	fake.AddContext(testContextFieldID, "Size: teams", []string{"10002"}, nil)
+
+	lookup := func(arguments string) string {
+		return fmt.Sprintf(`
+data "atlassian_jira_custom_field_context" "t" {
+  field_id = %q
+  %s
+}
+`, testContextFieldID, arguments)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      lookup(`name = "Size: teams"`),
+				ExpectError: regexp.MustCompile(`More than one custom field context found`),
+			},
+			{
+				Config:      lookup(``),
+				ExpectError: regexp.MustCompile(`Invalid custom field context lookup`),
+			},
+			{
+				Config:      lookup("name = \"Size: teams\"\n  global = true"),
+				ExpectError: regexp.MustCompile(`Invalid custom field context lookup`),
+			},
+		},
+	})
+}
+
+// TestAccCustomFieldContextOptionsResource_refusesUnlisted fails to create the resource
+// on a context that already has an option the configuration leaves out, because the
+// plan would not show its deletion. After an import, the plan shows it and the apply
+// deletes it.
+func TestAccCustomFieldContextOptionsResource_refusesUnlisted(t *testing.T) {
+	fake := useFakeContexts(t)
+	contextID := fake.AddField(testContextFieldID, "Size")
+	fake.SetOptions(contextID, jira.FakeFieldOption{Value: "S"}, jira.FakeFieldOption{Value: "M"})
+
+	const addr = "atlassian_jira_custom_field_context_options.t"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccCustomFieldContextOptionsConfig(contextID, `[{ value = "S" }]`),
+				ExpectError: regexp.MustCompile(`Context has options the configuration does not list`),
+			},
+			{
+				PreConfig: func() {
+					if got := fake.OptionValues(contextID); !slices.Equal(got, []string{"S", "M"}) {
+						t.Fatalf("options after the refused create = %q, want both kept", got)
+					}
+				},
+				Config: fmt.Sprintf(`
+import {
+  to = atlassian_jira_custom_field_context_options.t
+  id = "%s/%s"
+}
+`, testContextFieldID, contextID) + testAccCustomFieldContextOptionsConfig(contextID, `[{ value = "S" }]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: testAccCheckFakeOptions(fake, contextID, "S"),
+			},
+		},
+	})
+}
+
+// TestAccCustomFieldContextOptionsResource_moveRefusesUnlisted fails to move the options
+// to another context that already has an option the configuration leaves out, before
+// it deletes anything from the first context.
+func TestAccCustomFieldContextOptionsResource_moveRefusesUnlisted(t *testing.T) {
+	fake := useFakeContexts(t)
+	defaultID := fake.AddField(testContextFieldID, "Size")
+	otherID := fake.AddContext(testContextFieldID, "Size: DEV", []string{"10001"}, nil)
+	fake.SetOptions(otherID, jira.FakeFieldOption{Value: "XL"})
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCustomFieldContextOptionsConfig(defaultID, `[{ value = "S" }]`),
+			},
+			{
+				Config:      testAccCustomFieldContextOptionsConfig(otherID, `[{ value = "S" }]`),
+				ExpectError: regexp.MustCompile(`Context has options the configuration does not list`),
+			},
+			{
+				PreConfig: func() {
+					if got := fake.OptionValues(defaultID); !slices.Equal(got, []string{"S"}) {
+						t.Fatalf("options of the first context = %q, want them kept", got)
+					}
+					if got := fake.OptionValues(otherID); !slices.Equal(got, []string{"XL"}) {
+						t.Fatalf("options of the other context = %q, want them kept", got)
+					}
+				},
+				Config:   testAccCustomFieldContextOptionsConfig(defaultID, `[{ value = "S" }]`),
+				PlanOnly: true,
 			},
 		},
 	})

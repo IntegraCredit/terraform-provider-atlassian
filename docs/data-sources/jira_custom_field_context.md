@@ -2,19 +2,27 @@
 page_title: "atlassian_jira_custom_field_context Data Source"
 subcategory: ""
 description: |-
-    Use this data source to look up a context of a Jira Cloud custom field by name, with its projects, issue types and options. Jira creates a global context named Default field context for <field name> with every new custom field. Fields made before Jira changed that name have Default Configuration Scheme for <field name> instead.
+    Use this data source to look up a context of a Jira Cloud custom field, with its projects, issue types and options. Set name to find a context by name, or global = true to find the field's global context, which applies to every project and every issue type. Jira creates the global context with every new custom field, named Default field context for <field name>. Fields made before Jira changed that name have Default Configuration Scheme for <field name> instead, so global = true finds it on any field. Context names need not be unique: the lookup fails when more than one context has the name.
 ---
 
 # atlassian_jira_custom_field_context (Data Source)
 
-Use this data source to look up a context of a Jira Cloud custom field by name, with its projects, issue types and options. Jira creates a global context named `Default field context for <field name>` with every new custom field. Fields made before Jira changed that name have `Default Configuration Scheme for <field name>` instead.
+Use this data source to look up a context of a Jira Cloud custom field, with its projects, issue types and options. Set `name` to find a context by name, or `global = true` to find the field's global context, which applies to every project and every issue type. Jira creates the global context with every new custom field, named `Default field context for <field name>`. Fields made before Jira changed that name have `Default Configuration Scheme for <field name>` instead, so `global = true` finds it on any field. Context names need not be unique: the lookup fails when more than one context has the name.
 
 ## Example Usage
 
 ```terraform
+# A context by name. Context names need not be unique: the lookup fails when more
+# than one context has the name.
 data "atlassian_jira_custom_field_context" "example" {
   field_id = "customfield_10100"
-  name     = "Default field context for Size"
+  name     = "Size for epics"
+}
+
+# The field's global context, which applies to every project and every issue type.
+data "atlassian_jira_custom_field_context" "global" {
+  field_id = "customfield_10100"
+  global   = true
 }
 ```
 
@@ -24,7 +32,11 @@ data "atlassian_jira_custom_field_context" "example" {
 ### Required
 
 - `field_id` (String) The ID of the custom field, for example `customfield_10100`.
-- `name` (String) The name of the context to look up.
+
+### Optional
+
+- `global` (Boolean) Set to `true` to look up the field's global context, which applies to every project and every issue type, instead of a context by `name`.
+- `name` (String) The name of the context to look up. Set either this or `global = true`. With `global`, it is the global context's name.
 
 ### Read-Only
 
@@ -34,7 +46,7 @@ data "atlassian_jira_custom_field_context" "example" {
 - `issue_type_ids` (Set of String) The IDs of the issue types the context applies to. Empty when it applies to every issue type.
 - `option_ids` (Map of String) The ID of each option, keyed by its value.
 - `options` (Attributes List) The context's options, in display order. Empty for a field type without options. A cascading select's second-level options are left out. (see [below for nested schema](#nestedatt--options))
-- `project_ids` (Set of String) The IDs of the projects the context applies to. Empty for a global context.
+- `project_ids` (Set of String) The IDs of the projects the context applies to. Empty when it applies to every project.
 
 <a id="nestedatt--options"></a>
 ### Nested Schema for `options`

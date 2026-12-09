@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -11,7 +12,10 @@ import (
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 )
 
-var _ datasource.DataSource = &customFieldContextDataSource{}
+var (
+	_ datasource.DataSource                   = &customFieldContextDataSource{}
+	_ datasource.DataSourceWithValidateConfig = &customFieldContextDataSource{}
+)
 
 // NewCustomFieldContextDataSource returns a new custom field context data source.
 func NewCustomFieldContextDataSource() datasource.DataSource {
@@ -27,6 +31,7 @@ type customFieldContextDataSourceModel struct {
 	FieldID      types.String `tfsdk:"field_id"`
 	ContextID    types.String `tfsdk:"context_id"`
 	Name         types.String `tfsdk:"name"`
+	Global       types.Bool   `tfsdk:"global"`
 	Description  types.String `tfsdk:"description"`
 	ProjectIDs   types.Set    `tfsdk:"project_ids"`
 	IssueTypeIDs types.Set    `tfsdk:"issue_type_ids"`
@@ -40,10 +45,13 @@ func (d *customFieldContextDataSource) Metadata(_ context.Context, req datasourc
 
 func (d *customFieldContextDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Use this data source to look up a context of a Jira Cloud custom field by name, with its " +
-			"projects, issue types and options. Jira creates a global context named `Default field context for " +
-			"<field name>` with every new custom field. Fields made before Jira changed that name have `Default " +
-			"Configuration Scheme for <field name>` instead.",
+		Description: "Use this data source to look up a context of a Jira Cloud custom field, with its projects, " +
+			"issue types and options. Set `name` to find a context by name, or `global = true` to find the " +
+			"field's global context, which applies to every project and every issue type. Jira creates the " +
+			"global context with every new custom field, named `Default field context for <field name>`. Fields " +
+			"made before Jira changed that name have `Default Configuration Scheme for <field name>` instead, so " +
+			"`global = true` finds it on any field. Context names need not be unique: the lookup fails when " +
+			"more than one context has the name.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The identifier, in the format `{field_id}/{context_id}`. Use it to import the " +
@@ -56,8 +64,15 @@ func (d *customFieldContextDataSource) Schema(_ context.Context, _ datasource.Sc
 				Required:    true,
 			},
 			"name": schema.StringAttribute{
-				Description: "The name of the context to look up.",
-				Required:    true,
+				Description: "The name of the context to look up. Set either this or `global = true`. With " +
+					"`global`, it is the global context's name.",
+				Optional: true,
+				Computed: true,
+			},
+			"global": schema.BoolAttribute{
+				Description: "Set to `true` to look up the field's global context, which applies to every " +
+					"project and every issue type, instead of a context by `name`.",
+				Optional: true,
 			},
 			"context_id": schema.StringAttribute{
 				Description: "The ID of the context.",
@@ -68,7 +83,8 @@ func (d *customFieldContextDataSource) Schema(_ context.Context, _ datasource.Sc
 				Computed:    true,
 			},
 			"project_ids": schema.SetAttribute{
-				Description: "The IDs of the projects the context applies to. Empty for a global context.",
+				Description: "The IDs of the projects the context applies to. Empty when it applies to every " +
+					"project.",
 				Computed:    true,
 				ElementType: types.StringType,
 			},
@@ -121,6 +137,24 @@ func (d *customFieldContextDataSource) Configure(_ context.Context, req datasour
 	d.client = client
 }
 
+// ValidateConfig requires either name or global = true, not both.
+func (d *customFieldContextDataSource) ValidateConfig(ctx context.Context, req datasource.ValidateConfigRequest, resp *datasource.ValidateConfigResponse) {
+	var config customFieldContextDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.Name.IsUnknown() || config.Global.IsUnknown() {
+		return
+	}
+
+	byName := !config.Name.IsNull()
+	global := config.Global.ValueBool()
+	if byName == global {
+		resp.Diagnostics.AddError(
+			"Invalid custom field context lookup",
+			"Set either `name` or `global = true`, not both.",
+		)
+	}
+}
+
 func (d *customFieldContextDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var config customFieldContextDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -130,6 +164,7 @@ func (d *customFieldContextDataSource) Read(ctx context.Context, req datasource.
 
 	fieldID := config.FieldID.ValueString()
 	name := config.Name.ValueString()
+	global := config.Global.ValueBool()
 
 	contexts, found, err := listCustomFieldContexts(ctx, d.client, fieldID)
 	if err != nil {
@@ -141,20 +176,37 @@ func (d *customFieldContextDataSource) Read(ctx context.Context, req datasource.
 		return
 	}
 
-	contextID := ""
+	var matches []customFieldContextAPIResponse
 	for _, c := range contexts {
-		if c.Name == name {
-			contextID = c.ID
-			break
+		if (global && c.isFieldGlobal()) || (!global && c.Name == name) {
+			matches = append(matches, c)
 		}
 	}
-	if contextID == "" {
+	wanted := fmt.Sprintf("context named %q", name)
+	if global {
+		wanted = "global context"
+	}
+	switch len(matches) {
+	case 0:
 		resp.Diagnostics.AddError(
 			"Custom field context not found",
-			fmt.Sprintf("Field %s has no context named %q", fieldID, name),
+			fmt.Sprintf("Field %s has no %s.", fieldID, wanted),
+		)
+		return
+	case 1:
+	default:
+		ids := make([]string, 0, len(matches))
+		for _, c := range matches {
+			ids = append(ids, c.ID)
+		}
+		resp.Diagnostics.AddError(
+			"More than one custom field context found",
+			fmt.Sprintf("Field %s has more than one %s: %s. Rename the others in Jira, so the lookup finds one.",
+				fieldID, wanted, strings.Join(ids, ", ")),
 		)
 		return
 	}
+	contextID := matches[0].ID
 
 	current, found, err := readCustomFieldContext(ctx, d.client, fieldID, contextID)
 	if err == nil && !found {
@@ -183,6 +235,7 @@ func (d *customFieldContextDataSource) Read(ctx context.Context, req datasource.
 
 	config.ID = types.StringValue(customFieldContextID(fieldID, contextID))
 	config.ContextID = types.StringValue(contextID)
+	config.Name = types.StringValue(matches[0].Name)
 	config.Description = types.StringValue(current.Description)
 	config.ProjectIDs = stringSet(current.ProjectIDs)
 	config.IssueTypeIDs = stringSet(current.IssueTypeIDs)

@@ -13,10 +13,12 @@ import (
 )
 
 // FakeCustomFieldContexts serves Jira's custom field context and context option
-// endpoints from memory. Fields exist only once AddField seeds them. Like Jira, a field
-// can have only one global context, a global context cannot be deleted or limited to
-// projects, a project can be in only one context of a field, and option values are
-// unique within a context. A request adds, updates or moves at most 1,000 options, and
+// endpoints from memory. Fields exist only once AddField seeds them. Like Jira, two
+// contexts that apply to every project cannot share an issue type (one for every issue
+// type clashes only with another one for every issue type), the global context (every
+// project and every issue type) cannot be deleted or limited to projects, a project can
+// be in only one context of a field, and option values are unique within a context. A
+// context whose projects are all deleted keeps no projects and is not global. A request adds, updates or moves at most 1,000 options, and
 // an option with second-level options cannot be deleted. It is exported so the
 // acceptance tests in package jira_test can use it too.
 type FakeCustomFieldContexts struct {
@@ -43,6 +45,8 @@ type fakeFieldContext struct {
 	ProjectIDs  []string
 	IssueTypes  []string
 	Options     []FakeFieldOption
+	// Global is Jira's isGlobalContext: the context applies to every project.
+	Global bool
 }
 
 // FakeFieldOption is one option of a fake context. Parent is set for a cascading
@@ -150,6 +154,16 @@ func (f *FakeCustomFieldContexts) ContextIDs(fieldID string) []string {
 	return ids
 }
 
+// DropProject removes a project from every context, as Jira does when the project is
+// deleted. A context left without projects is not global.
+func (f *FakeCustomFieldContexts) DropProject(projectID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.contexts {
+		c.ProjectIDs = slices.DeleteFunc(c.ProjectIDs, func(id string) bool { return id == projectID })
+	}
+}
+
 // Writes returns every write served so far, as "METHOD path body".
 func (f *FakeCustomFieldContexts) Writes() []string {
 	f.mu.Lock()
@@ -184,6 +198,7 @@ func (f *FakeCustomFieldContexts) addContextLocked(fieldID, name, description st
 		Description: description,
 		ProjectIDs:  slices.Clone(projectIDs),
 		IssueTypes:  slices.Clone(issueTypeIDs),
+		Global:      len(projectIDs) == 0,
 	}
 	f.contexts = append(f.contexts, c)
 	return c
@@ -334,7 +349,7 @@ func (f *FakeCustomFieldContexts) listContexts(w http.ResponseWriter, r *http.Re
 			"id":              c.ID,
 			"name":            c.Name,
 			"description":     c.Description,
-			"isGlobalContext": len(c.ProjectIDs) == 0,
+			"isGlobalContext": c.Global,
 			"isAnyIssueType":  len(c.IssueTypes) == 0,
 		})
 	}
@@ -348,7 +363,7 @@ func (f *FakeCustomFieldContexts) projectMapping(w http.ResponseWriter, r *http.
 	}
 	var values []map[string]any
 	for _, c := range f.selectedContextsLocked(r, fieldID) {
-		if len(c.ProjectIDs) == 0 {
+		if c.Global {
 			values = append(values, map[string]any{"contextId": c.ID, "isGlobalContext": true})
 			continue
 		}
@@ -377,13 +392,28 @@ func (f *FakeCustomFieldContexts) issueTypeMapping(w http.ResponseWriter, r *htt
 	writeFakeContextPage(w, startAt, maxResults, values)
 }
 
-func (f *FakeCustomFieldContexts) hasGlobalLocked(fieldID, except string) bool {
+// clashLocked returns Jira's error when another context of the field applies to every
+// project and shares an issue type with issueTypes (empty: every issue type), and "".
+func (f *FakeCustomFieldContexts) clashLocked(fieldID, except string, issueTypes []string) string {
 	for _, c := range f.contexts {
-		if c.FieldID == fieldID && c.ID != except && len(c.ProjectIDs) == 0 {
-			return true
+		if c.FieldID != fieldID || c.ID == except || !c.Global {
+			continue
+		}
+		if len(issueTypes) == 0 && len(c.IssueTypes) == 0 {
+			return fmt.Sprintf(`{"errorMessages":["Conflict between context %s and context %s: both cover all projects for all issue types."]}`, c.ID, except)
+		}
+		var shared []string
+		for _, it := range issueTypes {
+			if slices.Contains(c.IssueTypes, it) {
+				shared = append(shared, it)
+			}
+		}
+		if len(shared) > 0 {
+			return fmt.Sprintf(`{"errorMessages":["Conflict between context %s and context %s: both cover all projects for issue types [%s]."]}`,
+				c.ID, except, strings.Join(shared, ", "))
 		}
 	}
-	return false
+	return ""
 }
 
 func (f *FakeCustomFieldContexts) projectTakenLocked(fieldID, except, projectID string) bool {
@@ -407,9 +437,11 @@ func (f *FakeCustomFieldContexts) createContext(w http.ResponseWriter, fieldID s
 		http.Error(w, "name, description, projectIds and issueTypeIds are required", http.StatusBadRequest)
 		return
 	}
-	if len(*req.ProjectIDs) == 0 && f.hasGlobalLocked(fieldID, "") {
-		http.Error(w, `{"errorMessages":["The field already has a global context."]}`, http.StatusBadRequest)
-		return
+	if len(*req.ProjectIDs) == 0 {
+		if clash := f.clashLocked(fieldID, "new context", *req.IssueTypeIDs); clash != "" {
+			http.Error(w, clash, http.StatusBadRequest)
+			return
+		}
 	}
 	for _, p := range *req.ProjectIDs {
 		if f.projectTakenLocked(fieldID, "", p) {
@@ -452,7 +484,7 @@ func (f *FakeCustomFieldContexts) deleteContext(w http.ResponseWriter, fieldID, 
 		http.Error(w, "no such context", http.StatusNotFound)
 		return
 	}
-	if len(c.ProjectIDs) == 0 {
+	if c.Global && len(c.IssueTypes) == 0 {
 		http.Error(w, `{"errorMessages":["The global context cannot be deleted."]}`, http.StatusBadRequest)
 		return
 	}
@@ -479,9 +511,12 @@ func (f *FakeCustomFieldContexts) addMembers(w http.ResponseWriter, fieldID, con
 		http.Error(w, key+" must be the only key and must not be empty", http.StatusBadRequest)
 		return
 	}
-	if key == "projectIds" && len(c.ProjectIDs) == 0 {
+	if key == "projectIds" && c.Global && len(c.IssueTypes) == 0 {
 		http.Error(w, `{"errorMessages":["The global context cannot be made non-global."]}`, http.StatusBadRequest)
 		return
+	}
+	if key == "projectIds" {
+		c.Global = false
 	}
 	for _, id := range ids {
 		if key == "projectIds" {
@@ -523,9 +558,19 @@ func (f *FakeCustomFieldContexts) removeMembers(w http.ResponseWriter, fieldID, 
 		}
 	}
 	remaining := slices.DeleteFunc(slices.Clone(*members), func(id string) bool { return slices.Contains(ids, id) })
-	if key == "projectIds" && len(remaining) == 0 && f.hasGlobalLocked(fieldID, contextID) {
-		http.Error(w, `{"errorMessages":["The field already has a global context."]}`, http.StatusBadRequest)
-		return
+	if len(remaining) == 0 && (key == "projectIds" || c.Global) {
+		// The context ends up applying to every project, for its issue types.
+		issueTypes := c.IssueTypes
+		if key == "issueTypeIds" {
+			issueTypes = nil
+		}
+		if clash := f.clashLocked(fieldID, contextID, issueTypes); clash != "" {
+			http.Error(w, clash, http.StatusBadRequest)
+			return
+		}
+		if key == "projectIds" {
+			c.Global = true
+		}
 	}
 	*members = remaining
 	w.WriteHeader(http.StatusNoContent)

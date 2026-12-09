@@ -79,17 +79,15 @@ func (r *customFieldContextResource) Schema(_ context.Context, _ resource.Schema
 
 	resp.Schema = schema.Schema{
 		Description: "Manages a context of a Jira Cloud custom field. A context decides which projects and issue " +
-			"types the field applies to, and holds its options and default value. Jira creates a global context " +
-			"named `Default field context for <field name>` with every new custom field. Fields made before Jira " +
-			"changed that name have `Default Configuration Scheme for <field name>` instead. Jira does not let a " +
-			"global context be deleted or limited to projects. To give some projects their own options, add a " +
-			"context for those projects: the global context then applies only to the other projects. To manage " +
+			"types the field applies to, and holds its options and default value. Jira creates a global context, " +
+			"which applies to every project and every issue type, with every new custom field. Jira does not let " +
+			"the global context be deleted or limited to projects. To give some projects their own options, add " +
+			"a context for those projects: the global context then applies only to the other projects. To manage " +
 			"the global context's name and description, import it: find its ID with the " +
-			"`atlassian_jira_custom_field_context` data source. The data source finds a context by name, so " +
-			"remove it and the `import` block after the first apply, before you rename the context. Destroying " +
-			"this resource deletes a project context and its options. A global context is only removed from the " +
-			"state, and stays in Jira until its field is deleted. To stop managing a project context and keep " +
-			"it, use a `removed` block with `destroy = false`.",
+			"`atlassian_jira_custom_field_context` data source and `global = true`. Destroying this resource " +
+			"deletes the context and its options. The global context is only removed from the state, and stays " +
+			"in Jira until its field is deleted. To stop managing a context and keep it, use a `removed` block " +
+			"with `destroy = false`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The identifier of the resource, in the format `{field_id}/{context_id}`.",
@@ -127,11 +125,12 @@ func (r *customFieldContextResource) Schema(_ context.Context, _ resource.Schema
 				Default:     stringdefault.StaticString(""),
 			},
 			"project_ids": schema.SetAttribute{
-				Description: "The IDs of the projects the context applies to. Empty, the default, means a global " +
-					"context, which applies to every project that no other context of the field names. Jira " +
-					"creates one with every field and refuses a second one for the same issue types, so leave " +
-					"this empty only for that context. Jira does not let a global context be limited to " +
-					"projects, or a project context lose its last project while a global context exists.",
+				Description: "The IDs of the projects the context applies to. Empty, the default, means every " +
+					"project that no other context of the field names. Jira refuses two contexts for every " +
+					"project that share an issue type, and the field's global context already covers every " +
+					"issue type, so leave this empty only for the global context or with `issue_type_ids` no " +
+					"other such context has. Jira does not let the global context be limited to projects. A plan " +
+					"that does either fails.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
@@ -266,9 +265,10 @@ func (r *customFieldContextResource) Update(ctx context.Context, req resource.Up
 		}
 	}
 
-	// Add before removing. Removing the last project makes the context global, and a
-	// field can have only one global context, so a move from one set of projects to
-	// another must never pass through an empty set.
+	// Add before removing. Removing the last project makes the context apply to every
+	// project, and Jira refuses that while the field's global context covers the same
+	// issue types, so a move from one set of projects to another must never pass through
+	// an empty set.
 	if !r.updateMembers(ctx, contextPath, "project", plan.ProjectIDs, state.ProjectIDs,
 		func(ids []string) any { return customFieldContextProjectsRequest{ProjectIDs: ids} },
 		&resp.Diagnostics) {
@@ -332,10 +332,21 @@ func (r *customFieldContextResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 
-	// Jira refuses to delete a global context. It goes when its field is deleted. A
-	// context cannot become global or stop being global, so an empty project_ids in
-	// state is enough to tell.
-	if len(state.ProjectIDs.Elements()) == 0 {
+	// Jira refuses to delete the field's global context: it goes when its field is
+	// deleted. Ask Jira rather than the state. A context whose projects were all deleted
+	// in Jira has no projects but is not global, and Jira deletes it.
+	fieldID := state.FieldID.ValueString()
+	contextID := state.ContextID.ValueString()
+	current, found, err := readCustomFieldContext(ctx, r.client, fieldID, contextID)
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading custom field context", err.Error())
+		return
+	}
+	if !found {
+		// The field or the context is already gone.
+		return
+	}
+	if current.isFieldGlobal() {
 		resp.Diagnostics.AddWarning(
 			"Global custom field context left in Jira",
 			fmt.Sprintf("Jira does not delete the global context of a field. Context %s of field %s was removed "+
@@ -346,45 +357,78 @@ func (r *customFieldContextResource) Delete(ctx context.Context, req resource.De
 	}
 
 	// A 404 means the field or the context is already gone.
-	contextPath := customFieldContextPath(state.FieldID.ValueString(), state.ContextID.ValueString())
-	if _, err := r.client.DeleteWithStatus(ctx, contextPath); err != nil {
+	if _, err := r.client.DeleteWithStatus(ctx, customFieldContextPath(fieldID, contextID)); err != nil {
 		resp.Diagnostics.AddError("Error deleting custom field context", err.Error())
 	}
 }
 
-// ModifyPlan stops a plan that adds projects to a global context in place. Jira refuses
-// that, and the apply would fail after other resources had already changed.
+// ModifyPlan stops two project changes Jira refuses, so the apply does not fail after
+// other resources have changed: projects added to the field's global context, and a
+// context losing its last project while another context already applies to every
+// project for the same issue types. Both checks read the contexts from Jira, and run
+// only for those changes.
 func (r *customFieldContextResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	// Creating or destroying the resource.
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	// Creating or destroying the resource, or a provider that is not configured yet.
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || r.client == nil {
 		return
 	}
 
+	var state, plan customFieldContextResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	// A new field_id replaces the context. The new context goes on the other field, so
-	// the old context being global does not matter.
-	var stateField, planField types.String
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("field_id"), &stateField)...)
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("field_id"), &planField)...)
-	if resp.Diagnostics.HasError() || !planField.Equal(stateField) {
+	// the old context does not matter.
+	if resp.Diagnostics.HasError() || !plan.FieldID.Equal(state.FieldID) ||
+		plan.ProjectIDs.IsUnknown() || plan.ProjectIDs.IsNull() {
 		return
 	}
 
-	var stateProjects, planProjects types.Set
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("project_ids"), &stateProjects)...)
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("project_ids"), &planProjects)...)
-	if resp.Diagnostics.HasError() || planProjects.IsUnknown() || planProjects.IsNull() {
-		return
-	}
+	fieldID := state.FieldID.ValueString()
+	contextID := state.ContextID.ValueString()
+	hadProjects := len(state.ProjectIDs.Elements()) > 0
+	hasProjects := len(plan.ProjectIDs.Elements()) > 0
 
-	if len(stateProjects.Elements()) == 0 && len(planProjects.Elements()) > 0 {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("project_ids"),
-			"Global context cannot be limited to projects",
-			"This is the global context of the field, and Jira does not let a global context be limited to "+
-				"projects. To give these projects their own options or settings, add a new "+
-				"atlassian_jira_custom_field_context for them. The global context then applies only to the "+
-				"other projects.",
-		)
+	switch {
+	case !hadProjects && hasProjects:
+		current, found, err := readCustomFieldContext(ctx, r.client, fieldID, contextID)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading custom field context", err.Error())
+			return
+		}
+		if found && current.isFieldGlobal() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("project_ids"),
+				"Global context cannot be limited to projects",
+				"This is the global context of the field, and Jira does not let it be limited to projects. To "+
+					"give these projects their own options or settings, add a new "+
+					"atlassian_jira_custom_field_context for them. The global context then applies only to the "+
+					"other projects.",
+			)
+		}
+
+	case hadProjects && !hasProjects:
+		if plan.IssueTypeIDs.IsUnknown() {
+			return
+		}
+		issueTypeIDs := setStrings(ctx, plan.IssueTypeIDs, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		clash, err := allProjectsClash(ctx, r.client, fieldID, contextID, issueTypeIDs)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading custom field contexts", err.Error())
+			return
+		}
+		if clash != "" {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("project_ids"),
+				"Context cannot apply to every project",
+				fmt.Sprintf("Without projects, context %s of field %s would apply to every project. Context %s "+
+					"already does that for some of the same issue types, and Jira refuses two such contexts. Keep "+
+					"at least one project, or give the two contexts different issue types.",
+					contextID, fieldID, clash),
+			)
+		}
 	}
 }
 

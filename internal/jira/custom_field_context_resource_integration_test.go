@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -69,7 +70,9 @@ func testCheckCustomFieldContextTestDestroyed(s *terraform.State) error {
 
 // TestIntegrationCustomFieldContextResource_basic creates a context for one project and
 // issue type, then moves it to another project and every issue type in place, which
-// adds the new project before it removes the old one. It also imports the context.
+// adds the new project before it removes the old one. Removing that last project fails
+// at plan time, because the field's global context already covers every project and
+// issue type. It also imports the context.
 func TestIntegrationCustomFieldContextResource_basic(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
@@ -124,6 +127,16 @@ resource "atlassian_jira_custom_field_context" "test" {
 				),
 			},
 			{
+				Config: base + fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context" "test" {
+  field_id = atlassian_jira_custom_field.test.id
+  name     = "%s-ctx-upd"
+}
+`, rName),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Context cannot apply to every project`),
+			},
+			{
 				ResourceName:      addr,
 				ImportState:       true,
 				ImportStateVerify: true,
@@ -133,9 +146,9 @@ resource "atlassian_jira_custom_field_context" "test" {
 }
 
 // TestIntegrationCustomFieldContextResource_adoptDefault imports the global context
-// Jira creates with a field, changes its description, then renames it. The field exists
-// before the import step, so the data source is read at plan time and the import block
-// gets a known ID. Limiting the global context to a project fails at plan time, and
+// Jira creates with a field, found with `global = true`, changes its description, then
+// renames it. The field exists before the import step, so the data source is read at
+// plan time and the import block gets a known ID. Limiting the global context to a project fails at plan time, and
 // destroying it leaves it to be deleted with the field, because Jira refuses both.
 func TestIntegrationCustomFieldContextResource_adoptDefault(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
@@ -168,7 +181,7 @@ resource "atlassian_jira_custom_field_context" "test" {
 				Config: base + fmt.Sprintf(`
 data "atlassian_jira_custom_field_context" "default" {
   field_id = atlassian_jira_custom_field.test.id
-  name     = %q
+  global   = true
 }
 
 import {
@@ -181,7 +194,7 @@ resource "atlassian_jira_custom_field_context" "test" {
   name        = %q
   description = "Every project without its own context"
 }
-`, defaultName, defaultName),
+`, defaultName),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
@@ -189,6 +202,7 @@ resource "atlassian_jira_custom_field_context" "test" {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPair(addr, "context_id", "data.atlassian_jira_custom_field_context.default", "context_id"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_custom_field_context.default", "name", defaultName),
 					resource.TestCheckResourceAttr(addr, "description", "Every project without its own context"),
 					resource.TestCheckResourceAttr(addr, "project_ids.#", "0"),
 				),
@@ -204,6 +218,108 @@ resource "atlassian_jira_custom_field_context" "test" {
 				Config:      renamed(`[atlassian_jira_project.a.id]`),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`Global context cannot be limited to projects`),
+			},
+		},
+	})
+}
+
+// TestIntegrationCustomFieldContextResource_projectsDeletedInJira deletes a context's
+// only project in Jira. Jira keeps the context, with no projects and not global.
+// Terraform gives it another project, then the project is deleted again and the
+// context is removed from the configuration: destroy deletes it in Jira rather than
+// leaving it as if it were the global context.
+func TestIntegrationCustomFieldContextResource_projectsDeletedInJira(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	keyPrefix := "TFC" + acctest.RandStringFromCharSet(4, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	leadAccountID := testIntegrationProjectLeadAccountID(t)
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
+
+	const addr = "atlassian_jira_custom_field_context.test"
+	project := func(name string) string {
+		return fmt.Sprintf(`
+resource "atlassian_jira_project" "%s" {
+  key              = "%s%s"
+  name             = "%s-%s"
+  project_type_key = "software"
+  lead_account_id  = %q
+}
+`, name, keyPrefix, strings.ToUpper(name), rName, name, leadAccountID)
+	}
+	contextFor := func(projectName string) string {
+		return fmt.Sprintf(`
+resource "atlassian_jira_custom_field_context" "test" {
+  field_id    = atlassian_jira_custom_field.test.id
+  name        = "%s-ctx"
+  project_ids = [atlassian_jira_project.%s.id]
+}
+`, rName, projectName)
+	}
+	field := testIntegrationSelectFieldConfig(rName)
+
+	var fieldID, contextID, projectA, projectB string
+	capture := func(s *terraform.State) error {
+		ctxAttrs := s.RootModule().Resources[addr].Primary.Attributes
+		fieldID, contextID = ctxAttrs["field_id"], ctxAttrs["context_id"]
+		if rs, ok := s.RootModule().Resources["atlassian_jira_project.a"]; ok {
+			projectA = rs.Primary.ID
+		}
+		if rs, ok := s.RootModule().Resources["atlassian_jira_project.b"]; ok {
+			projectB = rs.Primary.ID
+		}
+		return nil
+	}
+	deleteProject := func(id string) {
+		code, err := client.DeleteWithStatus(context.Background(), "/rest/api/3/project/"+id+"?enableUndo=false")
+		if err != nil {
+			t.Fatalf("deleting project %s: %d %s", id, code, err)
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckCustomFieldContextTestDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: field + project("a") + project("b") + contextFor("a"),
+				Check:  capture,
+			},
+			{
+				PreConfig: func() { deleteProject(projectA) },
+				Config:    field + project("b") + contextFor("b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "project_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair(addr, "project_ids.*", "atlassian_jira_project.b", "id"),
+					capture,
+				),
+			},
+			{
+				PreConfig: func() { deleteProject(projectB) },
+				Config:    field,
+				Check: func(_ *terraform.State) error {
+					var page struct {
+						Values []struct {
+							ID string `json:"id"`
+						} `json:"values"`
+					}
+					if err := client.Get(context.Background(), "/rest/api/3/field/"+fieldID+"/context", &page); err != nil {
+						return err
+					}
+					for _, c := range page.Values {
+						if c.ID == contextID {
+							return fmt.Errorf("context %s of field %s is still in Jira after destroy", contextID, fieldID)
+						}
+					}
+					return nil
+				},
 			},
 		},
 	})

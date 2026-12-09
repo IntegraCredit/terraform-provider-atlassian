@@ -14,11 +14,9 @@ resource "atlassian_jira_custom_field_context" "size_epics" {
 
 # Manage the global context Jira created with the field. It applies to every project
 # without its own context. Jira does not let it be deleted or limited to projects.
-# Once it is imported, remove the data source and the import block before renaming
-# it, because the data source finds it by name.
 data "atlassian_jira_custom_field_context" "size_default" {
   field_id = atlassian_jira_custom_field.size.id
-  name     = "Default field context for Size"
+  global   = true
 }
 
 import {

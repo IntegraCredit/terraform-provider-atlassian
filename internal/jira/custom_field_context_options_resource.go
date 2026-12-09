@@ -88,9 +88,12 @@ func (r *customFieldContextOptionsResource) Schema(_ context.Context, _ resource
 	resp.Schema = schema.Schema{
 		Description: "Manages the complete, ordered list of options of a Jira Cloud custom field context, for " +
 			"select list, multi-select, radio button and checkbox fields. This resource is authoritative for the " +
-			"context: on create and update it deletes every option that is not in `options`, adds the missing " +
+			"context: it deletes every option that is not in `options`, adds the missing " +
 			"ones and puts them in the listed order. Options are matched by `value`, so changing a value deletes " +
 			"the option and adds a new one. Deleting an option removes it from every issue that has it selected. " +
+			"Creating the resource, or moving it to another context, fails when that context already has options " +
+			"`options` does not list, because the plan would not show their deletion: import the resource first " +
+			"to manage such a context. " +
 			"To retire an option and keep it on those issues, set `disabled = true` instead. A cascading select's " +
 			"second-level options are not managed, but deleting a first-level option also deletes its " +
 			"second-level options, because Jira requires that. Destroying this resource deletes every listed " +
@@ -202,6 +205,10 @@ func (r *customFieldContextOptionsResource) Create(ctx context.Context, req reso
 		return
 	}
 
+	if !r.refuseUnlistedOptions(ctx, plan, &resp.Diagnostics) {
+		return
+	}
+
 	// Save state only when the apply succeeded. A Create that fails with state saved
 	// leaves the resource tainted, and the next apply destroys it first, which deletes
 	// the options. Without state, the next apply runs Create again, and Create
@@ -247,8 +254,12 @@ func (r *customFieldContextOptionsResource) Update(ctx context.Context, req reso
 
 	// Another field or context: do what a replacement would, and delete the listed
 	// options from the old context first. If a later step fails, the prior state stays,
-	// and the next refresh shows what is left on the old context.
+	// and the next refresh shows what is left on the old context. The plan shows nothing
+	// of the new context, so it gets the same check as Create, before anything changes.
 	if !plan.FieldID.Equal(state.FieldID) || !plan.ContextID.Equal(state.ContextID) {
+		if !r.refuseUnlistedOptions(ctx, plan, &resp.Diagnostics) {
+			return
+		}
 		if !r.deleteOptions(ctx, state, &resp.Diagnostics) {
 			return
 		}
@@ -284,6 +295,46 @@ func (r *customFieldContextOptionsResource) ImportState(ctx context.Context, req
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("field_id"), fieldID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("context_id"), contextID)...)
+}
+
+// refuseUnlistedOptions reports an error, and returns false, when the planned context
+// already holds options that plan does not list. Managing it would delete them, and
+// the plan would not show that, because it shows no prior options. Importing the
+// options first puts them in the state, so the plan shows the deletions. A missing
+// context passes: apply reports it.
+func (r *customFieldContextOptionsResource) refuseUnlistedOptions(ctx context.Context, plan customFieldContextOptionsResourceModel, diags *diag.Diagnostics) bool {
+	listed := optionValues(ctx, plan.Options, diags)
+	if diags.HasError() {
+		return false
+	}
+
+	fieldID := plan.FieldID.ValueString()
+	contextID := plan.ContextID.ValueString()
+	current, _, err := readCustomFieldContextOptions(ctx, r.client, fieldID, contextID)
+	if err != nil {
+		diags.AddError("Error reading custom field options", err.Error())
+		return false
+	}
+
+	var unlisted []string
+	for _, o := range current {
+		if !slices.Contains(listed, o.Value) {
+			unlisted = append(unlisted, o.Value)
+		}
+	}
+	if len(unlisted) == 0 {
+		return true
+	}
+	diags.AddAttributeError(
+		path.Root("options"),
+		"Context has options the configuration does not list",
+		fmt.Sprintf("Context %s of field %s already has the options %q, which `options` does not list. "+
+			"Managing the context would delete them, and deleting an option removes it from every issue that has "+
+			"it selected, but the plan does not show that. Add them to `options`, or import the resource first "+
+			"with the ID %q, so the plan shows the deletions.",
+			contextID, fieldID, unlisted, customFieldContextID(fieldID, contextID)),
+	)
+	return false
 }
 
 // deleteOptions deletes the options listed in model from its context, and reports
