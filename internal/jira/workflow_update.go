@@ -98,8 +98,8 @@ func (e workflowValidationError) String() string {
 // planned description, statuses and transitions. Because Jira replaces the
 // whole workflow, the request also carries over, from the live workflow, what
 // the provider does not manage: the diagram layout and the ports of arrows
-// that stay, status properties and approvals, transition screens and events,
-// and the IDs of rules that stay in place. statuses are the planned statuses
+// that stay, status properties and approvals, transition events, and the IDs
+// of rules that stay in place, a transition screen's included. statuses are the planned statuses
 // in order, as GET /rest/api/3/statuses returns them; liveIDs maps the live
 // workflow's status references to status IDs.
 func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string, description string,
@@ -194,11 +194,26 @@ func transitionToAPI(id string, t workflowTransitionValue, prev *workflowTransit
 	if t.To != nil {
 		api.ToStatusReference = *t.To
 	}
+	if t.ScreenID != nil {
+		api.TransitionScreen = transitionScreenToAPI(*t.ScreenID, prev)
+	}
 	if prev != nil {
-		api.TransitionScreen = rawOrNil(prev.TransitionScreen)
 		api.CustomIssueEventID = rawOrNil(prev.CustomIssueEventID)
 	}
 	return api
+}
+
+// transitionScreenToAPI returns the screen rule that shows screenID. It keeps
+// the ID of the live transition's screen rule, as for other rules that stay.
+func transitionScreenToAPI(screenID string, prev *workflowTransitionAPI) json.RawMessage {
+	rule := workflowRuleAPI{RuleKey: transitionScreenRuleKey, Parameters: map[string]string{"screenId": screenID}}
+	if prev != nil {
+		if live, err := transitionScreenRule(prev.TransitionScreen); err == nil && live != nil && live.RuleKey == transitionScreenRuleKey {
+			rule.ID = live.ID
+		}
+	}
+	raw, _ := json.Marshal(rule) //nolint:errchkjson // a struct of strings always encodes
+	return raw
 }
 
 // transitionLinksToAPI returns one link per status the transition starts

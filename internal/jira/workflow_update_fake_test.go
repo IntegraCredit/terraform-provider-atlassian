@@ -9,7 +9,7 @@ import (
 // bulk update: the first workflow in read takes the description, statuses,
 // layout and transitions of the first workflow in update, its version number
 // goes up by one with a new version ID, and every rule sent without an ID gets
-// a new one. The response's statuses are the update's. The mocks in this
+// a new one, a transition screen's included. The response's statuses are the update's. The mocks in this
 // package and in jira_test use it as Jira's side of the update.
 func ApplyWorkflowUpdate(read, update []byte) ([]byte, error) {
 	var doc, body map[string]interface{}
@@ -60,6 +60,7 @@ func ApplyWorkflowUpdate(read, update []byte) ([]byte, error) {
 		for _, key := range []string{"validators", "actions", "triggers"} {
 			assignRuleIDs(tm[key], newID)
 		}
+		assignRuleIDs([]interface{}{tm["transitionScreen"]}, newID)
 		if c, ok := tm["conditions"].(map[string]interface{}); ok {
 			assignConditionIDs(c, newID)
 		}
@@ -90,7 +91,10 @@ func valueOrEmptyObject(v interface{}) interface{} {
 func assignRuleIDs(rules interface{}, newID func() string) {
 	list, _ := rules.([]interface{})
 	for _, r := range list {
-		rm := r.(map[string]interface{})
+		rm, ok := r.(map[string]interface{})
+		if !ok {
+			continue
+		}
 		if id, _ := rm["id"].(string); id == "" {
 			rm["id"] = newID()
 		}

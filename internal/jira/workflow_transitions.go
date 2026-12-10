@@ -26,6 +26,13 @@ import (
 // transitionIDPattern is the form Jira requires of a transition ID.
 var transitionIDPattern = regexp.MustCompile(`^[0-9]+$`)
 
+// screenIDPattern is the form of a screen ID.
+var screenIDPattern = regexp.MustCompile(`^[0-9]+$`)
+
+// transitionScreenRuleKey is the rule key of a transition's screen in the
+// bulk workflow APIs. Its one parameter, screenId, names the screen.
+const transitionScreenRuleKey = "system:transition-screen"
+
 // maxConditionDepth is how many levels of condition groups the schema holds:
 // a transition's own group, the groups in it, and the groups in those.
 // Jira itself sets no limit, but a schema cannot refer to itself.
@@ -159,6 +166,7 @@ type workflowTransitionValue struct {
 	Actions     []workflowRuleValue      `tfsdk:"actions"`
 	Triggers    []workflowRuleValue      `tfsdk:"triggers"`
 	Properties  map[string]string        `tfsdk:"properties"`
+	ScreenID    *string                  `tfsdk:"screen_id"`
 }
 
 type workflowRuleValue struct {
@@ -325,6 +333,14 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 					Computed:    true,
 					Default:     mapdefault.StaticValue(types.MapValueMust(types.StringType, emptyStringMapDefault())),
 				},
+				"screen_id": schema.StringAttribute{
+					Description: "The ID of the screen shown when the transition is made, for example to " +
+						"collect fields. Leave it out for no screen: a transition that has one in Jira " +
+						"loses it on the next update.",
+					Optional: true,
+					Validators: []validator.String{stringvalidator.RegexMatches(screenIDPattern,
+						"must be a screen ID: digits only")},
+				},
 			},
 		},
 	}
@@ -397,6 +413,11 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 			to = &id
 		}
 
+		screenID, err := transitionScreenFromAPI(t.TransitionScreen)
+		if err != nil {
+			return nil, fmt.Errorf("transition %q (%s): %w", t.Name, t.ID, err)
+		}
+
 		transitions[t.ID] = workflowTransitionValue{
 			Name:        t.Name,
 			Description: t.Description,
@@ -408,9 +429,43 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 			Actions:     rulesFromAPI(t.Actions),
 			Triggers:    rulesFromAPI(t.Triggers),
 			Properties:  stringMapOrEmpty(t.Properties),
+			ScreenID:    screenID,
 		}
 	}
 	return transitions, nil
+}
+
+// transitionScreenFromAPI returns the ID of the screen a transition shows, or
+// nil when it shows none.
+func transitionScreenFromAPI(raw json.RawMessage) (*string, error) {
+	rule, err := transitionScreenRule(raw)
+	if err != nil || rule == nil {
+		return nil, err
+	}
+	if rule.RuleKey != transitionScreenRuleKey {
+		return nil, fmt.Errorf("its transition screen rule %q is not one this provider can hold", rule.RuleKey)
+	}
+	id := rule.Parameters["screenId"]
+	if id == "" {
+		return nil, fmt.Errorf("its transition screen names no screen")
+	}
+	return &id, nil
+}
+
+// transitionScreenRule decodes a transition's screen rule, or returns nil
+// when the transition has none.
+func transitionScreenRule(raw json.RawMessage) (*workflowRuleAPI, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var rule workflowRuleAPI
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return nil, fmt.Errorf("decoding its transition screen: %w", err)
+	}
+	if rule.RuleKey == "" {
+		return nil, nil
+	}
+	return &rule, nil
 }
 
 func rulesFromAPI(rules []workflowRuleAPI) []workflowRuleValue {
