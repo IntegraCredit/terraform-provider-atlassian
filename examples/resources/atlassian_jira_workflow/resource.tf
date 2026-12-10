@@ -43,11 +43,12 @@ resource "atlassian_jira_workflow" "example" {
       }]
     }
 
-    # From any status.
+    # From any status, with a screen that asks for a reason.
     "41" = {
-      name = "Cancel"
-      type = "GLOBAL"
-      to   = atlassian_jira_status.canceled.id
+      name      = "Cancel"
+      type      = "GLOBAL"
+      to        = atlassian_jira_status.canceled.id
+      screen_id = atlassian_jira_screen.cancel.id
     }
   }
 }

@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_workflow Resource"
 subcategory: ""
 description: |-
-    Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition screens and the IDs of rules that stay. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new name, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its transitions, which keep their configured IDs, once Jira has validated it. Without transitions, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
+    Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition events and the IDs of rules that stay. A transition's screen is managed through its screen_id. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new name, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its transitions, which keep their configured IDs, once Jira has validated it. Without transitions, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
 ---
 
 # atlassian_jira_workflow (Resource)
 
-Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition screens and the IDs of rules that stay. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new `name`, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its `transitions`, which keep their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
+Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition events and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new `name`, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its `transitions`, which keep their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
 
 ## Example Usage
 
@@ -57,11 +57,12 @@ resource "atlassian_jira_workflow" "example" {
       }]
     }
 
-    # From any status.
+    # From any status, with a screen that asks for a reason.
     "41" = {
-      name = "Cancel"
-      type = "GLOBAL"
-      to   = atlassian_jira_status.canceled.id
+      name      = "Cancel"
+      type      = "GLOBAL"
+      to        = atlassian_jira_status.canceled.id
+      screen_id = atlassian_jira_screen.cancel.id
     }
   }
 }
@@ -164,6 +165,7 @@ Optional:
 - `description` (String) The transition's description. Defaults to an empty string.
 - `from` (Set of String) The IDs of the statuses a `DIRECTED` transition starts from. Empty for `INITIAL` and `GLOBAL` transitions, which is the default.
 - `properties` (Map of String) The transition's properties. Defaults to none.
+- `screen_id` (String) The ID of the screen shown when the transition is made, for example to collect fields. Leave it out for no screen: a transition that has one in Jira loses it on the next update.
 - `to` (String) The ID of the status the transition goes to.
 - `triggers` (Attributes List) The transition's triggers. Defaults to none. (see [below for nested schema](#nestedatt--transitions--triggers))
 - `validators` (Attributes List) The transition's validators. Defaults to none. (see [below for nested schema](#nestedatt--transitions--validators))
