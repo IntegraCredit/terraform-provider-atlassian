@@ -131,11 +131,10 @@ func (r *statusResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Default:     stringdefault.StaticString(""),
 			},
 			"status_category": schema.StringAttribute{
-				Description: `The category of the status. Must be "TODO", "IN_PROGRESS", or "DONE". Changing this forces recreation of the resource.`,
-				Required:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+				Description: `The category of the status. Must be "TODO", "IN_PROGRESS", or "DONE". ` +
+					"Changing it updates the status in place, even when workflows use it. Issues in the " +
+					"status keep it and are counted in the new category.",
+				Required: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("TODO", "IN_PROGRESS", "DONE"),
 				},

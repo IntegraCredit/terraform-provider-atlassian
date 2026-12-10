@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
 )
@@ -224,6 +225,57 @@ func TestAccStatusResource_update(t *testing.T) {
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "name", updatedName),
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "description", "Updated description"),
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "id", "10001"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccStatusResource_categoryInPlace changes a status's category with an in-place update,
+// which keeps the status and its ID.
+func TestAccStatusResource_categoryInPlace(t *testing.T) {
+	name := fmt.Sprintf("tf-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	state := &statusState{}
+
+	mockServer := newStatusMockServer(state, nil)
+	defer mockServer.Close()
+
+	t.Setenv("ATLASSIAN_URL", mockServer.URL)
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	config := func(category string) string {
+		return fmt.Sprintf(`resource "atlassian_jira_status" "test" {
+  name            = %q
+  status_category = %q
+}`, name, category)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(s *terraform.State) error {
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config("IN_PROGRESS"),
+			},
+			{
+				Config: config("TODO"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("atlassian_jira_status.test", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("atlassian_jira_status.test", "status_category", "TODO"),
+					resource.TestCheckResourceAttr("atlassian_jira_status.test", "id", "10001"),
+					func(*terraform.State) error {
+						if _, _, _, category := state.get(); category != "TODO" {
+							return fmt.Errorf("category sent to Jira = %q, want TODO", category)
+						}
+						return nil
+					},
 				),
 			},
 		},

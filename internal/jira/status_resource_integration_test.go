@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
@@ -120,6 +121,61 @@ resource "atlassian_jira_status" "test" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "name", rNameUpdated),
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "description", "updated"),
+				),
+			},
+		},
+	})
+}
+
+// TestIntegrationStatusResource_categoryInPlace moves a status that a workflow uses from
+// In Progress to To Do. Jira takes the change in place, so the status keeps its ID and the
+// workflow is left alone.
+func TestIntegrationStatusResource_categoryInPlace(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+
+	config := func(category string) string {
+		return fmt.Sprintf(`
+resource "atlassian_jira_status" "test" {
+  name            = %q
+  status_category = %q
+}
+
+resource "atlassian_jira_workflow" "test" {
+  name     = %q
+  statuses = [atlassian_jira_status.test.id]
+}
+`, rName, category, rName+"-wf")
+	}
+
+	var statusID string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckStatusDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: config("IN_PROGRESS"),
+				Check: func(s *terraform.State) error {
+					statusID = s.RootModule().Resources["atlassian_jira_status.test"].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config: config("TODO"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("atlassian_jira_status.test", plancheck.ResourceActionUpdate),
+						plancheck.ExpectResourceAction("atlassian_jira_workflow.test", plancheck.ResourceActionNoop),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("atlassian_jira_status.test", "status_category", "TODO"),
+					func(s *terraform.State) error {
+						if got := s.RootModule().Resources["atlassian_jira_status.test"].Primary.ID; got != statusID {
+							return fmt.Errorf("status ID changed from %s to %s", statusID, got)
+						}
+						return nil
+					},
 				),
 			},
 		},
