@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -17,23 +18,34 @@ import (
 
 // schemeUpdateTestConfig creates three statuses, one at a time, a workflow
 // with all three and a short one without doing, and a scheme whose default
-// is the full workflow. The issue type gets the full workflow at stage 0 and
-// 4, and the short one at stages 1 to 3. Stages 2 to 4 map its issues in doing
-// to todo, and stages 3 and 4 rename the scheme. With withProject, a project
-// uses the scheme.
-func schemeUpdateTestConfig(name, projectKey, leadAccountID, issueTypeID string, stage int, withProject bool) string {
-	schemeName, workflow, mappings := name, "full", ""
+// is the full workflow until stage 5 and the short one from then on. The
+// issue type gets the full workflow at stage 0 and from stage 4, and the
+// short one at stages 1 to 3. Stages 2 to 4 map its issues in doing to todo,
+// and stage 6 maps those of subtaskTypeID, which has the default workflow.
+// From stage 3 the scheme has a new name. With withProject, a project uses
+// the scheme.
+func schemeUpdateTestConfig(name, projectKey, leadAccountID, issueTypeID, subtaskTypeID string, stage int, withProject bool) string {
+	schemeName, workflow, defaultWorkflow, mapped, mappings := name, "full", "full", "", ""
 	if stage >= 1 && stage <= 3 {
 		workflow = "short"
 	}
-	if stage >= 2 {
+	if stage >= 5 {
+		defaultWorkflow = "short"
+	}
+	switch {
+	case stage >= 2 && stage <= 4:
+		mapped = issueTypeID
+	case stage >= 6:
+		mapped = subtaskTypeID
+	}
+	if mapped != "" {
 		mappings = fmt.Sprintf(`
   status_mappings = [{
     issue_type_id = %q
     old_status_id = atlassian_jira_status.doing.id
     new_status_id = atlassian_jira_status.todo.id
   }]
-`, issueTypeID)
+`, mapped)
 	}
 	if stage >= 3 {
 		schemeName = name + "-renamed"
@@ -111,12 +123,12 @@ resource "atlassian_jira_workflow" "short" {
 resource "atlassian_jira_workflow_scheme" "test" {
   name             = %[3]q
   description      = "Integration test (run %[2]s)"
-  default_workflow = atlassian_jira_workflow.full.name
+  default_workflow = atlassian_jira_workflow.%[7]s.name
   issue_type_mappings = {
     %[4]q = atlassian_jira_workflow.%[5]s.name
   }
 %[6]s}
-`, name, testutil.RunID(), schemeName, issueTypeID, workflow, mappings)
+`, name, testutil.RunID(), schemeName, issueTypeID, workflow, mappings, defaultWorkflow)
 	if !withProject {
 		return config
 	}
@@ -255,12 +267,67 @@ func createIssueOfType(client *atlassian.Client, projectKey, issueTypeID string)
 	return &inUseIssue{client: client, key: created.Key}, nil
 }
 
+// subtaskIssueTypeID returns the ID of the site's global sub-task issue type,
+// which new projects get next to the standard one.
+func subtaskIssueTypeID(client *atlassian.Client) (string, error) {
+	var types []struct {
+		ID      string          `json:"id"`
+		Subtask bool            `json:"subtask"`
+		Scope   *map[string]any `json:"scope"`
+	}
+	if err := client.Get(context.Background(), "/rest/api/3/issuetype", &types); err != nil {
+		return "", fmt.Errorf("listing issue types: %w", err)
+	}
+	for _, it := range types {
+		if it.Subtask && it.Scope == nil {
+			return it.ID, nil
+		}
+	}
+	return "", fmt.Errorf("the site has no global sub-task issue type")
+}
+
+// projectIssueTypeIDs returns the sorted IDs of the project's issue types.
+func projectIssueTypeIDs(client *atlassian.Client, projectKey string) ([]string, error) {
+	var project struct {
+		IssueTypes []struct {
+			ID string `json:"id"`
+		} `json:"issueTypes"`
+	}
+	if err := client.Get(context.Background(), "/rest/api/3/project/"+atlassian.PathEscape(projectKey), &project); err != nil {
+		return nil, fmt.Errorf("reading project %s: %w", projectKey, err)
+	}
+	var ids []string
+	for _, it := range project.IssueTypes {
+		ids = append(ids, it.ID)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// createSubtask creates a sub-task of the issue type under the parent issue.
+func createSubtask(client *atlassian.Client, projectKey, issueTypeID, parentKey string) (*inUseIssue, error) {
+	var created struct {
+		Key string `json:"key"`
+	}
+	body := map[string]interface{}{"fields": map[string]interface{}{
+		"project": map[string]string{"key": projectKey}, "issuetype": map[string]string{"id": issueTypeID},
+		"parent": map[string]string{"key": parentKey}, "summary": "Workflow scheme update integration test sub-task",
+	}}
+	if err := client.Post(context.Background(), "/rest/api/3/issue", body, &created); err != nil {
+		return nil, fmt.Errorf("creating sub-task: %w", err)
+	}
+	return &inUseIssue{client: client, key: created.Key}, nil
+}
+
 // TestIntegrationWorkflowSchemeResource_updateInUse changes a workflow scheme
 // that a project uses and that has an issue in doing. Giving the issue type a
 // workflow without doing fails, before Jira changes anything, until a status
 // mapping says where the issue goes; with one, Jira moves the issue, with no
 // draft scheme. A new name applies at once, and so does giving the issue type
-// its full workflow back, which needs no mapping.
+// its full workflow back, which needs no mapping. A new default workflow
+// without doing then needs a mapping for the sub-task issue type, which has
+// the default workflow and an issue in doing. Jira lists it by issue type, as
+// it does an issue type the scheme maps, and moves the sub-task with it.
 func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
@@ -278,47 +345,56 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	subtaskTypeID, err := subtaskIssueTypeID(client)
+	if err != nil {
+		t.Fatal(err)
+	}
 	objects := &schemeUpdateObjects{}
 	t.Cleanup(func() { objects.cleanup(t, client) })
-	var issue *inUseIssue
+	var issue, subtask *inUseIssue
 
 	config := func(stage int) string {
-		return schemeUpdateTestConfig(rName, projectKey, leadAccountID, issueTypeID, stage, true)
+		return schemeUpdateTestConfig(rName, projectKey, leadAccountID, issueTypeID, subtaskTypeID, stage, true)
 	}
 	update := resource.ConfigPlanChecks{
 		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(schemeAddress, plancheck.ResourceActionUpdate)},
 	}
 
-	// issueIn checks that the issue is in the named status.
-	issueIn := func(status string) resource.TestCheckFunc {
+	// issueIn checks that the issue *which points to is in the named status.
+	issueIn := func(which **inUseIssue, status string) resource.TestCheckFunc {
 		return func(s *terraform.State) error {
-			got, err := issue.status()
+			got, err := (*which).status()
 			if err != nil {
 				return err
 			}
 			if want := s.RootModule().Resources["atlassian_jira_status."+status].Primary.ID; got != want {
-				return fmt.Errorf("%s is in status %s, want %s (%s)", issue.key, got, status, want)
+				return fmt.Errorf("%s is in status %s, want %s (%s)", (*which).key, got, status, want)
 			}
 			return nil
 		}
 	}
 
-	// schemeAsInJira checks the scheme as Jira holds it: its name, the
-	// issue type's workflow, and no draft.
-	schemeAsInJira := func(name, workflow string) resource.TestCheckFunc {
+	// schemeAsInJira checks the scheme as Jira holds it: its name, its
+	// default workflow, the issue type's workflow, and no draft.
+	schemeAsInJira := func(name, defaultWorkflow, workflow string) resource.TestCheckFunc {
 		return func(s *terraform.State) error {
 			id := s.RootModule().Resources[schemeAddress].Primary.ID
 			var scheme struct {
 				Name              string            `json:"name"`
+				DefaultWorkflow   string            `json:"defaultWorkflow"`
 				IssueTypeMappings map[string]string `json:"issueTypeMappings"`
 			}
 			if err := client.Get(context.Background(), "/rest/api/3/workflowscheme/"+atlassian.PathEscape(id), &scheme); err != nil {
 				return err
 			}
-			wantWorkflow := s.RootModule().Resources["atlassian_jira_workflow."+workflow].Primary.Attributes["name"]
-			if scheme.Name != name || scheme.IssueTypeMappings[issueTypeID] != wantWorkflow {
-				return fmt.Errorf("scheme %s is %q with issue type %s on %q, want %q on %q",
-					id, scheme.Name, issueTypeID, scheme.IssueTypeMappings[issueTypeID], name, wantWorkflow)
+			workflowName := func(w string) string {
+				return s.RootModule().Resources["atlassian_jira_workflow."+w].Primary.Attributes["name"]
+			}
+			wantDefault, wantWorkflow := workflowName(defaultWorkflow), workflowName(workflow)
+			if scheme.Name != name || scheme.DefaultWorkflow != wantDefault || scheme.IssueTypeMappings[issueTypeID] != wantWorkflow {
+				return fmt.Errorf("scheme %s is %q with default %q and issue type %s on %q, want %q, %q and %q",
+					id, scheme.Name, scheme.DefaultWorkflow, issueTypeID, scheme.IssueTypeMappings[issueTypeID],
+					name, wantDefault, wantWorkflow)
 			}
 			var draft map[string]interface{}
 			status, err := client.GetWithStatus(context.Background(),
@@ -371,8 +447,8 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 				Config:   config(0),
 				PlanOnly: true,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					issueIn("doing"),
-					schemeAsInJira(rName, "full"),
+					issueIn(&issue, "doing"),
+					schemeAsInJira(rName, "full", "full"),
 				),
 			},
 			// With the mapping, Jira moves the issue to todo.
@@ -382,8 +458,8 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPair(schemeAddress, "issue_type_mappings."+issueTypeID,
 						"atlassian_jira_workflow.short", "name"),
-					issueIn("todo"),
-					schemeAsInJira(rName, "short"),
+					issueIn(&issue, "todo"),
+					schemeAsInJira(rName, "full", "short"),
 				),
 			},
 			{
@@ -394,7 +470,7 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 			{
 				Config:           config(3),
 				ConfigPlanChecks: update,
-				Check:            schemeAsInJira(rName+"-renamed", "short"),
+				Check:            schemeAsInJira(rName+"-renamed", "full", "short"),
 			},
 			// The full workflow has every status of the short one, so Jira
 			// needs no mapping and the configured one is not sent.
@@ -402,12 +478,53 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 				Config:           config(4),
 				ConfigPlanChecks: update,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					issueIn("todo"),
-					schemeAsInJira(rName+"-renamed", "full"),
+					issueIn(&issue, "todo"),
+					schemeAsInJira(rName+"-renamed", "full", "full"),
+				),
+			},
+			// The short default workflow takes doing away from the sub-task
+			// issue type, which has a sub-task in doing.
+			{
+				PreConfig: func() {
+					ids, err := projectIssueTypeIDs(client, projectKey)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if want := []string{issueTypeID, subtaskTypeID}; !slices.Equal(ids, slices.Sorted(slices.Values(want))) {
+						t.Fatalf("project %s has issue types %v; the test expects only %v", projectKey, ids, want)
+					}
+					if subtask, err = createSubtask(client, projectKey, subtaskTypeID, issue.key); err != nil {
+						t.Fatal(err)
+					}
+					if err := subtask.transition("11"); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: config(5),
+				ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)Status mappings needed.*issue type %s, status \d+ \(%s-doing\).*`+
+					`Nothing was changed in Jira`, subtaskTypeID, rName)),
+			},
+			{
+				Config:   config(4),
+				PlanOnly: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					issueIn(&subtask, "doing"),
+					schemeAsInJira(rName+"-renamed", "full", "full"),
+				),
+			},
+			// With the mapping for the sub-task issue type, Jira moves the sub-task to todo.
+			{
+				Config:           config(6),
+				ConfigPlanChecks: update,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPair(schemeAddress, "default_workflow", "atlassian_jira_workflow.short", "name"),
+					issueIn(&subtask, "todo"),
+					issueIn(&issue, "todo"),
+					schemeAsInJira(rName+"-renamed", "short", "full"),
 				),
 			},
 			{
-				Config:            config(4),
+				Config:            config(6),
 				ResourceName:      schemeAddress,
 				ImportState:       true,
 				ImportStateVerify: true,
@@ -425,7 +542,7 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 						t.Fatal(err)
 					}
 				},
-				Config: schemeUpdateTestConfig(rName, projectKey, leadAccountID, issueTypeID, 4, false),
+				Config: schemeUpdateTestConfig(rName, projectKey, leadAccountID, issueTypeID, subtaskTypeID, 6, false),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},

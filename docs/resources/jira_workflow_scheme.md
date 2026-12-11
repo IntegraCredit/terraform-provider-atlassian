@@ -48,7 +48,7 @@ resource "atlassian_jira_workflow_scheme" "in_use" {
 - `default_workflow` (String) The name of the default workflow for the scheme.
 - `description` (String) The description of the workflow scheme.
 - `issue_type_mappings` (Map of String) A map of issue type IDs to workflow names.
-- `status_mappings` (Attributes Set) Where the issues go when a change takes their status away from their issue type. Each entry moves the issues of one issue type from a status its old workflow has to one its new workflow has. Jira only needs them for a change that removes statuses an issue type's workflow had, and the provider sends only the mappings Jira asks for. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. (see [below for nested schema](#nestedatt--status_mappings))
+- `status_mappings` (Attributes Set) Where the issues go when a change takes their status away from their issue type. Each entry moves the issues of one issue type from a status its old workflow has to one its new workflow has. Jira only needs them for a change that removes statuses an issue type's workflow had, and the provider sends only the mappings Jira asks for, with a warning about the others. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. Remove them once the change is applied: entries left in the configuration apply to any later change that needs a mapping for the same issue type and status, which then does not stop to ask for one. (see [below for nested schema](#nestedatt--status_mappings))
 
 ### Read-Only
 

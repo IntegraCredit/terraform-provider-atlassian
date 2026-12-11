@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -112,8 +113,11 @@ func (r *workflowSchemeResource) Schema(_ context.Context, _ resource.SchemaRequ
 					"issue type. Each entry moves the issues of one issue type from a status its old " +
 					"workflow has to one its new workflow has. Jira only needs them for a change that " +
 					"removes statuses an issue type's workflow had, and the provider sends only the " +
-					"mappings Jira asks for. Jira does not keep them, so they are not read back or " +
-					"imported, and changing only them changes nothing in Jira.",
+					"mappings Jira asks for, with a warning about the others. Jira does not keep them, so " +
+					"they are not read back or imported, and changing only them changes nothing in Jira. " +
+					"Remove them once the change is applied: entries left in the configuration apply to any " +
+					"later change that needs a mapping for the same issue type and status, which then does " +
+					"not stop to ask for one.",
 				Optional: true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
@@ -316,7 +320,7 @@ func (r *workflowSchemeResource) Update(ctx context.Context, req resource.Update
 			return
 		}
 
-		err := r.updateWorkflowScheme(ctx, state.ID.ValueString(), plan.Name.ValueString(),
+		unused, err := r.updateWorkflowScheme(ctx, state.ID.ValueString(), plan.Name.ValueString(),
 			plan.Description.ValueString(), plan.DefaultWorkflow.ValueString(), mappings, statusMappings)
 		var missing *missingStatusMappingsError
 		switch {
@@ -326,6 +330,12 @@ func (r *workflowSchemeResource) Update(ctx context.Context, req resource.Update
 		case err != nil:
 			resp.Diagnostics.AddError("Error updating workflow scheme", err.Error())
 			return
+		}
+		if len(unused) > 0 {
+			resp.Diagnostics.AddAttributeWarning(path.Root("status_mappings"), "Status mappings not needed",
+				"Jira did not need these status_mappings entries for this change, so they were not sent:\n  "+
+					strings.Join(unused, "\n  ")+"\nRemove status_mappings once a change is applied, so that a "+
+					"later change that needs a mapping stops and asks for it.")
 		}
 	}
 
