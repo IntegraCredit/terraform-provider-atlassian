@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.14](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.13...v0.1.14) (2026-12-11)
+
+
+### Bug Fixes
+
+* change a status's category in place ([08eac80](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/08eac808e2d4dd634e61bba1eccc147ff4c7c747))
+* change a status's category in place ([2979343](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/297934370cc818cf551030e391e1ae332a342ca8))
+
 ## [0.1.13](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.12...v0.1.13) (2026-12-09)
 
 
