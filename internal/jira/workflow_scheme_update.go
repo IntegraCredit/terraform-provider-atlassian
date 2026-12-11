@@ -37,6 +37,8 @@ type workflowSchemeWorkflowRef struct {
 // the update reads.
 type workflowSchemeReadItem struct {
 	ID                     string                     `json:"id"`
+	Name                   string                     `json:"name"`
+	Description            string                     `json:"description"`
 	Version                workflowSchemeVersion      `json:"version"`
 	DefaultWorkflow        *workflowSchemeWorkflowRef `json:"defaultWorkflow"`
 	TaskID                 string                     `json:"taskId"`
@@ -75,6 +77,11 @@ type workflowSchemeRequiredMappingsRequest struct {
 // workflowSchemeRequiredMappings is the part of Jira's answer to
 // POST /rest/api/3/workflowscheme/update/mappings the update reads: per issue
 // type, the statuses whose issues need a new status, and the statuses' names.
+// Jira lists the same statuses again per pair of old and new workflow, in
+// statusMappingsByWorkflows, which the update does not read. The list by
+// issue type names every issue type of the projects that use the scheme,
+// those on the default workflow included, so mappings by issue type cover
+// what a change needs, whether it changes the default workflow or not.
 type workflowSchemeRequiredMappings struct {
 	StatusMappingsByIssueTypes []struct {
 		IssueTypeID string   `json:"issueTypeId"`
@@ -182,19 +189,19 @@ func workflowSchemeAssociations(mappings map[string]string, ids map[string]strin
 
 // statusMappingsFor returns the configured mappings Jira requires, per issue
 // type in Jira's order, and describes each required mapping the configuration
-// lacks. Configured mappings Jira does not require are not sent.
-func statusMappingsFor(required workflowSchemeRequiredMappings, configured []workflowSchemeStatusMapping) ([]workflowSchemeIssueTypeMappings, []string) {
+// lacks and each configured mapping Jira did not ask for, which is not sent.
+func statusMappingsFor(required workflowSchemeRequiredMappings, configured []workflowSchemeStatusMapping) (
+	overrides []workflowSchemeIssueTypeMappings, missing, unused []string) {
 	newStatus := map[[2]string]string{}
 	for _, m := range configured {
 		newStatus[[2]string{m.IssueTypeID, m.OldStatusID}] = m.NewStatusID
 	}
+	used := map[[2]string]bool{}
 	names := map[string]string{}
 	for _, s := range required.Statuses {
 		names[s.ID] = s.Name
 	}
 
-	var overrides []workflowSchemeIssueTypeMappings
-	var missing []string
 	for _, req := range required.StatusMappingsByIssueTypes {
 		var mappings []workflowSchemeStatusMappingAPI
 		for _, statusID := range req.StatusIDs {
@@ -207,13 +214,20 @@ func statusMappingsFor(required workflowSchemeRequiredMappings, configured []wor
 				missing = append(missing, fmt.Sprintf("issue type %s, status %s", req.IssueTypeID, label))
 				continue
 			}
+			used[[2]string{req.IssueTypeID, statusID}] = true
 			mappings = append(mappings, workflowSchemeStatusMappingAPI{OldStatusID: statusID, NewStatusID: to})
 		}
 		if len(mappings) > 0 {
 			overrides = append(overrides, workflowSchemeIssueTypeMappings{IssueTypeID: req.IssueTypeID, StatusMappings: mappings})
 		}
 	}
-	return overrides, missing
+	for _, m := range configured {
+		if !used[[2]string{m.IssueTypeID, m.OldStatusID}] {
+			unused = append(unused, fmt.Sprintf("issue type %s, status %s", m.IssueTypeID, m.OldStatusID))
+		}
+	}
+	slices.Sort(unused)
+	return overrides, missing, unused
 }
 
 // workflowSchemeTask is the part of a Jira task the update reads. Jira
@@ -242,7 +256,7 @@ func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, b
 		return fmt.Errorf("reading Jira's answer: %w", err)
 	}
 	if resp.StatusCode != http.StatusSeeOther && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return fmt.Errorf("the update was refused (HTTP %d): %s", resp.StatusCode, string(raw))
+		return &workflowSchemeUpdateRefusedError{status: resp.StatusCode, body: string(raw)}
 	}
 
 	var task workflowSchemeTask
@@ -263,24 +277,66 @@ func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, b
 	return nil
 }
 
+// workflowSchemeUpdateRefusedError is an answer to the update that is
+// neither a success nor a task.
+type workflowSchemeUpdateRefusedError struct {
+	status int
+	body   string
+}
+
+func (e *workflowSchemeUpdateRefusedError) Error() string {
+	return fmt.Sprintf("the update was refused (HTTP %d): %s", e.status, e.body)
+}
+
+// readSettledWorkflowScheme reads the scheme once any task Jira runs on it
+// has ended, so its version and workflows are final.
+func (r *workflowSchemeResource) readSettledWorkflowScheme(ctx context.Context, id string) (*workflowSchemeReadItem, error) {
+	current, err := r.readWorkflowSchemeForUpdate(ctx, id)
+	if err != nil || current.TaskID == "" {
+		return current, err
+	}
+	if err := r.client.WaitForTask(ctx, current.TaskID); err != nil {
+		return nil, fmt.Errorf("waiting for the scheme's earlier task: %w", err)
+	}
+	return r.readWorkflowSchemeForUpdate(ctx, id)
+}
+
+// workflowSchemeHas reports whether the scheme already has what the update
+// sets: its name, description, default workflow and issue type workflows.
+func workflowSchemeHas(live *workflowSchemeReadItem, body workflowSchemeUpdateRequest) bool {
+	if live.Name != body.Name || live.Description != body.Description || live.DefaultWorkflow == nil {
+		return false
+	}
+	// An update without a default workflow gives the scheme Jira's classic one.
+	if body.DefaultWorkflowID != "" && live.DefaultWorkflow.ID != body.DefaultWorkflowID ||
+		body.DefaultWorkflowID == "" && live.DefaultWorkflow.Name != "jira" {
+		return false
+	}
+	want, have := map[string]string{}, map[string]string{}
+	for _, a := range body.WorkflowsForIssueTypes {
+		for _, issueType := range a.IssueTypeIDs {
+			want[issueType] = a.WorkflowID
+		}
+	}
+	for _, a := range live.WorkflowsForIssueTypes {
+		for _, issueType := range a.IssueTypeIDs {
+			have[issueType] = a.Workflow.ID
+		}
+	}
+	return maps.Equal(want, have)
+}
+
 // updateWorkflowScheme gives the scheme the planned name, description and
 // workflows through Jira's workflow scheme update, which applies at once even
 // when projects use the scheme. defaultWorkflow and issueTypeMappings name
 // workflows. It asks Jira which status mappings the change needs and fails,
-// before changing anything, when the configuration lacks one.
+// before changing anything, when the configuration lacks one. It returns the
+// configured mappings Jira did not ask for.
 func (r *workflowSchemeResource) updateWorkflowScheme(ctx context.Context, id, name, description, defaultWorkflow string,
-	issueTypeMappings map[string]string, configured []workflowSchemeStatusMapping) error {
-	current, err := r.readWorkflowSchemeForUpdate(ctx, id)
+	issueTypeMappings map[string]string, configured []workflowSchemeStatusMapping) ([]string, error) {
+	current, err := r.readSettledWorkflowScheme(ctx, id)
 	if err != nil {
-		return err
-	}
-	if current.TaskID != "" {
-		if err := r.client.WaitForTask(ctx, current.TaskID); err != nil {
-			return fmt.Errorf("waiting for the scheme's earlier task: %w", err)
-		}
-		if current, err = r.readWorkflowSchemeForUpdate(ctx, id); err != nil {
-			return err
-		}
+		return nil, err
 	}
 
 	names := slices.Collect(maps.Values(issueTypeMappings))
@@ -289,7 +345,7 @@ func (r *workflowSchemeResource) updateWorkflowScheme(ctx context.Context, id, n
 	}
 	ids, err := r.workflowIDsByName(ctx, current, names)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	associations := workflowSchemeAssociations(issueTypeMappings, ids)
@@ -297,14 +353,14 @@ func (r *workflowSchemeResource) updateWorkflowScheme(ctx context.Context, id, n
 	if err := r.client.Post(ctx, "/rest/api/3/workflowscheme/update/mappings", workflowSchemeRequiredMappingsRequest{
 		ID: id, DefaultWorkflowID: ids[defaultWorkflow], WorkflowsForIssueTypes: associations,
 	}, &required); err != nil {
-		return fmt.Errorf("asking Jira which status mappings the change needs: %w", err)
+		return nil, fmt.Errorf("asking Jira which status mappings the change needs: %w", err)
 	}
-	overrides, missing := statusMappingsFor(required, configured)
+	overrides, missing, unused := statusMappingsFor(required, configured)
 	if len(missing) > 0 {
-		return &missingStatusMappingsError{missing: missing}
+		return nil, &missingStatusMappingsError{missing: missing}
 	}
 
-	return r.sendWorkflowSchemeUpdate(ctx, workflowSchemeUpdateRequest{
+	body := workflowSchemeUpdateRequest{
 		ID:                                id,
 		Name:                              name,
 		Description:                       description,
@@ -312,7 +368,22 @@ func (r *workflowSchemeResource) updateWorkflowScheme(ctx context.Context, id, n
 		DefaultWorkflowID:                 ids[defaultWorkflow],
 		WorkflowsForIssueTypes:            associations,
 		StatusMappingsByIssueTypeOverride: overrides,
-	})
+	}
+	err = r.sendWorkflowSchemeUpdate(ctx, body)
+	// The client retries an update Jira answers with a server error. When
+	// Jira applied it anyway, the retry carries the old version and gets 409,
+	// as does an update while another task runs on the scheme. Either way the
+	// update stands if the scheme now has what it sets.
+	var refused *workflowSchemeUpdateRefusedError
+	if errors.As(err, &refused) && refused.status == http.StatusConflict {
+		if live, readErr := r.readSettledWorkflowScheme(ctx, id); readErr == nil && workflowSchemeHas(live, body) {
+			return unused, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return unused, nil
 }
 
 // missingStatusMappingsError lists the status mappings a change needs and

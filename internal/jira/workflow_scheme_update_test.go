@@ -208,6 +208,58 @@ func TestAccWorkflowSchemeResource_updateInUse(t *testing.T) {
 	})
 }
 
+// TestAccWorkflowSchemeResource_updateAppliedThenServerError applies an update
+// that Jira answers with 502. The client's retry gets 409 because the version
+// moved on, and the provider finds the scheme already updated. A 409 for an
+// update that did not apply still fails.
+func TestAccWorkflowSchemeResource_updateAppliedThenServerError(t *testing.T) {
+	state := newInUseSchemeServer(t)
+	renamed := strings.Replace(inUseSchemeConfig("Old Workflow", "Old Workflow"),
+		`"A scheme a project uses"`, `"Renamed"`, 1)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: inUseSchemeConfig("Old Workflow", "Old Workflow"),
+			},
+			{
+				PreConfig: func() {
+					state.mu.Lock()
+					defer state.mu.Unlock()
+					state.serverErrorAfterApply = true
+				},
+				Config: renamed,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(schemeAddress, "description", "Renamed"),
+					func(*terraform.State) error {
+						state.mu.Lock()
+						defer state.mu.Unlock()
+						if len(state.updates) != 1 || state.description != "Renamed" {
+							return fmt.Errorf("Jira applied %d updates and has description %q, want 1 and Renamed",
+								len(state.updates), state.description)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config:   renamed,
+				PlanOnly: true,
+			},
+			{
+				PreConfig: func() {
+					state.mu.Lock()
+					defer state.mu.Unlock()
+					state.conflict = true
+				},
+				Config:      inUseSchemeConfig("Old Workflow", "Old Workflow"),
+				ExpectError: regexp.MustCompile(`the update was refused \(HTTP 409\)`),
+			},
+		},
+	})
+}
+
 // TestAccWorkflowSchemeResource_updateUnknownWorkflow fails, before Jira
 // changes anything, when the configuration names a workflow Jira does not have.
 func TestAccWorkflowSchemeResource_updateUnknownWorkflow(t *testing.T) {

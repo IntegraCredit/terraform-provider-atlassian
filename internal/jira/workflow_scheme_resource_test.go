@@ -34,6 +34,10 @@ type workflowSchemeMockState struct {
 	noTaskLocation bool
 	updates        []json.RawMessage
 	taskPolls      int
+	// serverErrorAfterApply makes the next update apply and then answer 502.
+	serverErrorAfterApply bool
+	// conflict makes every update answer 409 without applying.
+	conflict bool
 }
 
 func (s *workflowSchemeMockState) set(id int64, name, description, defaultWorkflow string, mappings map[string]string) {

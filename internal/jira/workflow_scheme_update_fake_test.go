@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // fakeWorkflows are the workflows the update API fake knows, by name: their
@@ -64,12 +66,14 @@ type fakeUpdate struct {
 }
 
 // requiredMappings returns, per issue type of the project, the statuses its
-// current workflow has and the workflow in the change does not. It needs none
-// while no project uses the scheme. The caller holds the lock.
-func (s *workflowSchemeMockState) requiredMappings(defaultWorkflowID string, associations []fakeAssociation) map[string][]string {
-	required := map[string][]string{}
+// current workflow has and the workflow in the change does not, and the same
+// statuses per pair of old and new workflow names, as Jira lists them both.
+// It needs none while no project uses the scheme. The caller holds the lock.
+func (s *workflowSchemeMockState) requiredMappings(defaultWorkflowID string, associations []fakeAssociation) (
+	map[string][]string, map[[2]string][]string) {
+	required, byWorkflows := map[string][]string{}, map[[2]string][]string{}
 	if !s.inUse {
-		return required
+		return required, byWorkflows
 	}
 	for _, issueType := range fakeProjectIssueTypes {
 		oldName := s.defaultWorkflow
@@ -85,13 +89,17 @@ func (s *workflowSchemeMockState) requiredMappings(defaultWorkflowID string, ass
 				newName = fakeWorkflowName(a.WorkflowID)
 			}
 		}
+		pair := [2]string{oldName, newName}
 		for _, status := range fakeWorkflows[oldName].statuses {
 			if !slices.Contains(fakeWorkflows[newName].statuses, status) {
 				required[issueType] = append(required[issueType], status)
+				if !slices.Contains(byWorkflows[pair], status) {
+					byWorkflows[pair] = append(byWorkflows[pair], status)
+				}
 			}
 		}
 	}
-	return required
+	return required, byWorkflows
 }
 
 func (s *workflowSchemeMockState) readItem() map[string]interface{} {
@@ -131,7 +139,8 @@ func (s *workflowSchemeMockState) readItem() map[string]interface{} {
 // does, and reports whether the request was one of its endpoints: the bulk
 // scheme read, the workflow lookup by name, the required status mappings, the
 // update and its task. An update that moves issues answers 303 with the task,
-// and a Location header unless noTaskLocation is set.
+// and a Location header unless noTaskLocation is set. serverErrorAfterApply
+// and conflict make the update fail as described on the state.
 func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -167,9 +176,17 @@ func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.
 			WorkflowsForIssueTypes []fakeAssociation `json:"workflowsForIssueTypes"`
 		}
 		json.NewDecoder(r.Body).Decode(&body) //nolint:errcheck
-		byIssueType := []interface{}{}
+		byIssueType, byWorkflow := []interface{}{}, []interface{}{}
 		statuses := []interface{}{}
-		required := s.requiredMappings(body.DefaultWorkflowID, body.WorkflowsForIssueTypes)
+		required, byWorkflows := s.requiredMappings(body.DefaultWorkflowID, body.WorkflowsForIssueTypes)
+		for _, pair := range slices.SortedFunc(maps.Keys(byWorkflows), func(a, b [2]string) int {
+			return strings.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1])
+		}) {
+			byWorkflow = append(byWorkflow, map[string]interface{}{
+				"sourceWorkflowId": fakeWorkflows[pair[0]].id, "targetWorkflowId": fakeWorkflows[pair[1]].id,
+				"statusIds": byWorkflows[pair],
+			})
+		}
 		for _, issueType := range fakeProjectIssueTypes {
 			ids, ok := required[issueType]
 			if !ok {
@@ -181,7 +198,8 @@ func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.
 			}
 		}
 		json.NewEncoder(w).Encode(map[string]interface{}{ //nolint:errcheck
-			"statusMappingsByIssueTypes": byIssueType, "statuses": statuses, "statusesPerWorkflow": []interface{}{},
+			"statusMappingsByIssueTypes": byIssueType, "statusMappingsByWorkflows": byWorkflow,
+			"statuses": statuses, "statusesPerWorkflow": []interface{}{},
 		})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflowscheme/update":
@@ -191,7 +209,7 @@ func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return true
 		}
-		if body.Version.VersionNumber != s.version {
+		if s.conflict || body.Version.VersionNumber != s.version {
 			http.Error(w, `{"errorMessages":["The workflow scheme has changed."]}`, http.StatusConflict)
 			return true
 		}
@@ -201,7 +219,8 @@ func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.
 				moves[[2]string{o.IssueTypeID, m.OldStatusID}] = m.NewStatusID
 			}
 		}
-		for issueType, ids := range s.requiredMappings(body.DefaultWorkflowID, body.WorkflowsForIssueTypes) {
+		required, _ := s.requiredMappings(body.DefaultWorkflowID, body.WorkflowsForIssueTypes)
+		for issueType, ids := range required {
 			for _, id := range ids {
 				if _, ok := moves[[2]string{issueType, id}]; !ok {
 					http.Error(w, fmt.Sprintf(`{"errorMessages":["Status %s of issue type %s needs a mapping."]}`, id, issueType),
@@ -228,6 +247,11 @@ func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.
 			if to, ok := moves[[2]string{issueType, status}]; ok {
 				s.issueStatus[issueType] = to
 			}
+		}
+		if s.serverErrorAfterApply {
+			s.serverErrorAfterApply = false
+			http.Error(w, `{"errorMessages":["Bad gateway"]}`, http.StatusBadGateway)
+			return true
 		}
 
 		if len(moves) == 0 {
