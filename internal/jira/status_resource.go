@@ -132,8 +132,9 @@ func (r *statusResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			},
 			"status_category": schema.StringAttribute{
 				Description: `The category of the status. Must be "TODO", "IN_PROGRESS", or "DONE". ` +
-					"Changing it updates the status in place, even when workflows use it. Issues in the " +
-					"status keep it and are counted in the new category.",
+					"Changing it updates the status in place, even when workflows use it. The new category " +
+					"applies wherever the status is used, in every project. Issues in the status keep it " +
+					"and are counted in the new category.",
 				Required: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("TODO", "IN_PROGRESS", "DONE"),

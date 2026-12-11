@@ -24,7 +24,7 @@ resource "atlassian_jira_status" "example" {
 ### Required
 
 - `name` (String) The name of the status.
-- `status_category` (String) The category of the status. Must be "TODO", "IN_PROGRESS", or "DONE". Changing it updates the status in place, even when workflows use it. Issues in the status keep it and are counted in the new category.
+- `status_category` (String) The category of the status. Must be "TODO", "IN_PROGRESS", or "DONE". Changing it updates the status in place, even when workflows use it. The new category applies wherever the status is used, in every project. Issues in the status keep it and are counted in the new category.
 
 ### Optional
 

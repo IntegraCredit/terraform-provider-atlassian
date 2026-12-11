@@ -22,6 +22,16 @@ type statusState struct {
 	Name           string
 	Description    string
 	StatusCategory string
+	creates        int
+}
+
+// nextID returns the ID of a newly created status: 10001 for the first, and
+// a new one for each create after it, so a re-create shows in the ID.
+func (s *statusState) nextID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.creates++
+	return fmt.Sprintf("%d", 10000+s.creates)
 }
 
 func (s *statusState) set(id, name, description, statusCategory string) {
@@ -102,7 +112,7 @@ func newStatusMockServer(state *statusState, readCount *atomic.Int32) *httptest.
 				return
 			}
 			s := body.Statuses[0]
-			state.set("10001", s.Name, s.Description, s.StatusCategory)
+			state.set(state.nextID(), s.Name, s.Description, s.StatusCategory)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			json.NewEncoder(w).Encode([]interface{}{state.apiResponse()})
@@ -232,7 +242,8 @@ func TestAccStatusResource_update(t *testing.T) {
 }
 
 // TestAccStatusResource_categoryInPlace changes a status's category with an in-place update,
-// which keeps the status and its ID.
+// which keeps the status and its ID. The mock gives each create a new ID, so a re-create
+// would change it.
 func TestAccStatusResource_categoryInPlace(t *testing.T) {
 	name := fmt.Sprintf("tf-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	state := &statusState{}
