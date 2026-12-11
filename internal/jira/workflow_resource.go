@@ -114,8 +114,9 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"A change to an existing workflow is an in-place update, never a replacement. The provider " +
 			"sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what " +
 			"it does not manage as Jira holds it: the diagram layout, status properties, transition events " +
-			"and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. Jira applies the update to the live workflow, even when " +
-			"projects use it, with no draft workflow scheme. Two changes are refused before Jira changes " +
+			"and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. " +
+			"Jira applies the update to the live workflow, even when projects use it, with no draft " +
+			"workflow scheme. Two changes are refused before Jira changes " +
 			"anything: a new " +
 			"`name`, because Jira's API cannot rename a workflow, and removing a status from a workflow " +
 			"that projects use, because Jira then needs status mappings, which this version does not send. " +

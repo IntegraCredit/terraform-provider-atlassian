@@ -6,6 +6,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // sentTransitionScreens returns the transitionScreen each transition of an
@@ -73,25 +76,81 @@ func TestWorkflowResourceRead_TransitionScreen(t *testing.T) {
 	}
 }
 
-// TestWorkflowResourceRead_TransitionScreenUnknownRule fails the read of a
-// transition screen rule the provider cannot hold, rather than dropping it on
-// the next update.
-func TestWorkflowResourceRead_TransitionScreenUnknownRule(t *testing.T) {
+// TestWorkflowResource_UnmanagedTransitionScreen reads a screen rule that
+// screen_id cannot manage as no screen, so refresh and plan still work. An
+// update keeps that rule as Jira holds it while screen_id is left out, and
+// replaces it once screen_id is set.
+func TestWorkflowResource_UnmanagedTransitionScreen(t *testing.T) {
 	doc := strings.Replace(string(updateFixture(t)), `"ruleKey":"system:transition-screen"`,
 		`"ruleKey":"app:custom-screen"`, 1)
 	if !strings.Contains(doc, "app:custom-screen") {
 		t.Fatal("fixture has no transition screen to replace")
 	}
-	mock := &workflowUpdateMock{t: t, doc: []byte(doc)}
-	r := &workflowResource{client: mock.client()}
-	read := readWorkflowState(t, r, fixtureWorkflowID, []string{"10000", "3", "10002", "10100"})
-	if !read.Diagnostics.HasError() {
-		t.Fatal("Read succeeded, want an error")
+	unmanaged := map[string]interface{}{
+		"id":         "a1b2c3d4-0000-4000-8000-000000000031",
+		"ruleKey":    "app:custom-screen",
+		"parameters": map[string]interface{}{"screenId": "10050"},
 	}
-	if got := read.Diagnostics.Errors()[0].Detail(); !strings.Contains(got, `transition "Done" (31)`) ||
-		!strings.Contains(got, "app:custom-screen") {
-		t.Errorf("error = %q, want it to name transition 31 and the rule key", got)
+	newMock := func(t *testing.T) (*workflowUpdateMock, *workflowResource, tfsdk.State) {
+		t.Helper()
+		mock := &workflowUpdateMock{t: t, doc: []byte(doc)}
+		r := &workflowResource{client: mock.client()}
+		read := readWorkflowState(t, r, fixtureWorkflowID, []string{"10000", "3", "10002", "10100"})
+		if read.Diagnostics.HasError() {
+			t.Fatalf("Read: %v", read.Diagnostics)
+		}
+		mock.requests = nil
+		return mock, r, read.State
 	}
+
+	t.Run("read", func(t *testing.T) {
+		_, _, state := newMock(t)
+		var m workflowResourceModel
+		if diags := state.Get(context.Background(), &m); diags.HasError() {
+			t.Fatalf("state: %v", diags)
+		}
+		if got := stateTransitions(t, m)["31"].ScreenID; got != nil {
+			t.Errorf("transition 31 screen_id = %q, want null", *got)
+		}
+	})
+
+	t.Run("kept without screen_id", func(t *testing.T) {
+		mock, r, state := newMock(t)
+		plan := updatePlan(t, state, func(m *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
+			m.Description = types.StringValue("Changed")
+			return tr
+		})
+		resp := runUpdate(r, state, plan)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("Update: %v", resp.Diagnostics)
+		}
+		if len(mock.updates) != 1 {
+			t.Fatalf("updates = %d, want 1", len(mock.updates))
+		}
+		if got := sentTransitionScreens(t, mock.updates[0])["31"]; !reflect.DeepEqual(got, unmanaged) {
+			t.Errorf("transition 31 sent screen %v, want %v", got, unmanaged)
+		}
+	})
+
+	t.Run("replaced by screen_id", func(t *testing.T) {
+		mock, r, state := newMock(t)
+		plan := updatePlan(t, state, func(_ *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
+			done := tr["31"]
+			done.ScreenID = strPtr("10060")
+			tr["31"] = done
+			return tr
+		})
+		resp := runUpdate(r, state, plan)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("Update: %v", resp.Diagnostics)
+		}
+		if len(mock.updates) != 1 {
+			t.Fatalf("updates = %d, want 1", len(mock.updates))
+		}
+		if got, want := sentTransitionScreens(t, mock.updates[0])["31"], screenRule("", "10060"); !reflect.DeepEqual(got, want) {
+			t.Errorf("transition 31 sent screen %v, want %v", got, want)
+		}
+	})
 }
 
 // TestWorkflowResourceUpdate_TransitionScreens sets a screen on a transition

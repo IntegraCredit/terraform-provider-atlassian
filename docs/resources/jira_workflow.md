@@ -165,7 +165,7 @@ Optional:
 - `description` (String) The transition's description. Defaults to an empty string.
 - `from` (Set of String) The IDs of the statuses a `DIRECTED` transition starts from. Empty for `INITIAL` and `GLOBAL` transitions, which is the default.
 - `properties` (Map of String) The transition's properties. Defaults to none.
-- `screen_id` (String) The ID of the screen shown when the transition is made, for example to collect fields. Leave it out for no screen: a transition that has one in Jira loses it on the next update.
+- `screen_id` (String) The ID of the screen shown when the transition is made, for example to collect fields. Leave it out for no screen: when `transitions` is set, a transition that has a screen in Jira loses it on the next update. With `transitions` left out, screens stay as Jira holds them. A screen rule other than `system:transition-screen` reads as no screen and is kept as Jira holds it unless `screen_id` is set.
 - `to` (String) The ID of the status the transition goes to.
 - `triggers` (Attributes List) The transition's triggers. Defaults to none. (see [below for nested schema](#nestedatt--transitions--triggers))
 - `validators` (Attributes List) The transition's validators. Defaults to none. (see [below for nested schema](#nestedatt--transitions--validators))
