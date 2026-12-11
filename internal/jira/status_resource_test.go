@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
 )
@@ -21,6 +22,16 @@ type statusState struct {
 	Name           string
 	Description    string
 	StatusCategory string
+	creates        int
+}
+
+// nextID returns the ID of a newly created status: 10001 for the first, and
+// a new one for each create after it, so a re-create shows in the ID.
+func (s *statusState) nextID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.creates++
+	return fmt.Sprintf("%d", 10000+s.creates)
 }
 
 func (s *statusState) set(id, name, description, statusCategory string) {
@@ -101,7 +112,7 @@ func newStatusMockServer(state *statusState, readCount *atomic.Int32) *httptest.
 				return
 			}
 			s := body.Statuses[0]
-			state.set("10001", s.Name, s.Description, s.StatusCategory)
+			state.set(state.nextID(), s.Name, s.Description, s.StatusCategory)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			json.NewEncoder(w).Encode([]interface{}{state.apiResponse()})
@@ -224,6 +235,58 @@ func TestAccStatusResource_update(t *testing.T) {
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "name", updatedName),
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "description", "Updated description"),
 					resource.TestCheckResourceAttr("atlassian_jira_status.test", "id", "10001"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccStatusResource_categoryInPlace changes a status's category with an in-place update,
+// which keeps the status and its ID. The mock gives each create a new ID, so a re-create
+// would change it.
+func TestAccStatusResource_categoryInPlace(t *testing.T) {
+	name := fmt.Sprintf("tf-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	state := &statusState{}
+
+	mockServer := newStatusMockServer(state, nil)
+	defer mockServer.Close()
+
+	t.Setenv("ATLASSIAN_URL", mockServer.URL)
+	t.Setenv("ATLASSIAN_USER", "test@test.com")
+	t.Setenv("ATLASSIAN_TOKEN", "test-token")
+
+	config := func(category string) string {
+		return fmt.Sprintf(`resource "atlassian_jira_status" "test" {
+  name            = %q
+  status_category = %q
+}`, name, category)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(s *terraform.State) error {
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config("IN_PROGRESS"),
+			},
+			{
+				Config: config("TODO"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("atlassian_jira_status.test", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("atlassian_jira_status.test", "status_category", "TODO"),
+					resource.TestCheckResourceAttr("atlassian_jira_status.test", "id", "10001"),
+					func(*terraform.State) error {
+						if _, _, _, category := state.get(); category != "TODO" {
+							return fmt.Errorf("category sent to Jira = %q, want TODO", category)
+						}
+						return nil
+					},
 				),
 			},
 		},
