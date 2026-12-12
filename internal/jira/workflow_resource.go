@@ -650,6 +650,13 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		if resp.Diagnostics.HasError() {
 			return
 		}
+		if unmanaged := unmanagedTransitionScreens(live.Transitions, transitions); len(unmanaged) > 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("transitions"), "Transition screen cannot be managed",
+				"These transitions have a screen rule that screen_id cannot manage:\n- "+
+					strings.Join(unmanaged, "\n- ")+"\n\nNothing was changed in Jira. Remove the rule in Jira's "+
+					"workflow editor, or leave transitions out of the configuration to keep it.")
+			return
+		}
 	}
 
 	statuses, err := r.getStatuses(ctx, statusIDs)

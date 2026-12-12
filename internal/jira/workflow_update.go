@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -202,10 +203,12 @@ func transitionToAPI(id string, t workflowTransitionValue, prev *workflowTransit
 	return api
 }
 
-// transitionScreenToAPI returns the screen rule that shows screenID, keeping
-// the ID of the live transition's screen rule, as for other rules that stay.
-// With no screenID, it keeps a live screen rule screen_id cannot manage, as
-// Jira holds it, and otherwise returns no rule.
+// transitionScreenToAPI returns the screen rule that shows screenID. It
+// starts from the live transition's screen rule, keeping its ID and its other
+// parameters, as for other rules that stay. With no screenID, it keeps a live
+// screen rule screen_id cannot manage, as Jira holds it, and otherwise
+// returns no rule. Update only sends such a rule when the configuration
+// leaves out transitions; unmanagedTransitionScreens stops it otherwise.
 func transitionScreenToAPI(screenID *string, prev *workflowTransitionAPI) json.RawMessage {
 	var live *workflowRuleAPI
 	if prev != nil {
@@ -217,12 +220,31 @@ func transitionScreenToAPI(screenID *string, prev *workflowTransitionAPI) json.R
 		}
 		return nil
 	}
-	rule := workflowRuleAPI{RuleKey: transitionScreenRuleKey, Parameters: map[string]string{"screenId": *screenID}}
+	rule := workflowRuleAPI{RuleKey: transitionScreenRuleKey, Parameters: map[string]string{}}
 	if live != nil && live.RuleKey == transitionScreenRuleKey {
 		rule.ID = live.ID
+		maps.Copy(rule.Parameters, live.Parameters)
 	}
+	rule.Parameters["screenId"] = *screenID
 	raw, _ := json.Marshal(rule) //nolint:errchkjson // a struct of strings always encodes
 	return raw
+}
+
+// unmanagedTransitionScreens lists the live transitions the planned
+// transitions keep whose screen rule screen_id cannot manage. Such a rule
+// reads as no screen, so a plan that sets transitions would not show it.
+func unmanagedTransitionScreens(live []workflowTransitionAPI, planned map[string]workflowTransitionValue) []string {
+	var found []string
+	for _, t := range live {
+		if _, kept := planned[t.ID]; !kept {
+			continue
+		}
+		rule, err := transitionScreenRule(t.TransitionScreen)
+		if err == nil && rule != nil && !managedTransitionScreen(rule) {
+			found = append(found, fmt.Sprintf("transition %q (%s), rule %s", t.Name, t.ID, rule.RuleKey))
+		}
+	}
+	return found
 }
 
 // transitionLinksToAPI returns one link per status the transition starts

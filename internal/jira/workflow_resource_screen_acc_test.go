@@ -93,7 +93,8 @@ func checkTransitionScreen(server *workflowCreateServer, transition, screenID st
 
 // TestAccWorkflowResource_transitionScreens creates a workflow with a screen
 // on one transition, imports it, changes the screen and then removes it. A
-// screen ID that is not a number fails the plan.
+// screen ID that is not a number fails the plan. The workflow is gone from
+// Jira after the destroy.
 func TestAccWorkflowResource_transitionScreens(t *testing.T) {
 	server := newWorkflowCreateServer(t, nil)
 	t.Setenv("ATLASSIAN_URL", server.URL)
@@ -108,6 +109,14 @@ func TestAccWorkflowResource_transitionScreens(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			if server.doc != nil {
+				return fmt.Errorf("workflow %s still exists after destroy", createdTransitionsID)
+			}
+			return nil
+		},
 		Steps: []resource.TestStep{
 			{
 				Config:      config("Merge screen"),

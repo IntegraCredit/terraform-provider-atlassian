@@ -336,7 +336,8 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 						"collect fields. Leave it out for no screen: when `transitions` is set, a transition " +
 						"that has a screen in Jira loses it on the next update. With `transitions` left out, " +
 						"screens stay as Jira holds them. A screen rule other than `system:transition-screen` " +
-						"reads as no screen and is kept as Jira holds it unless `screen_id` is set.",
+						"reads as no screen. It is kept as Jira holds it when `transitions` is left out, and " +
+						"an update that sets `transitions` stops with an error.",
 					Optional: true,
 					Validators: []validator.String{stringvalidator.RegexMatches(numericIDPattern,
 						"must be a screen ID: digits only")},
@@ -436,8 +437,10 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 }
 
 // transitionScreenFromAPI returns the ID of the screen a transition shows, or
-// nil when it shows none. A screen rule the provider cannot manage, with
-// another key or no screen, reads as nil; transitionToAPI keeps it.
+// nil when it shows none. A screen rule screen_id cannot manage, with another
+// key or no screen, also reads as nil: Read cannot tell whether the
+// configuration sets transitions. Update refuses such a rule when it does,
+// and keeps it as Jira holds it when it does not.
 func transitionScreenFromAPI(raw json.RawMessage) (*string, error) {
 	rule, err := transitionScreenRule(raw)
 	if err != nil || !managedTransitionScreen(rule) {
