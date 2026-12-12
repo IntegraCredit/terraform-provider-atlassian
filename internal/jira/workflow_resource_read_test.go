@@ -29,13 +29,14 @@ const fixtureWorkflowID = "4d8f5a78-e5e2-4357-8757-5b04a3c719e7"
 const fixtureWorkflowName = "tf-test-workflow-transitions"
 
 // workflowReadMock answers the bulk read with a fixture when the request names
-// the fixture's workflow by ID or name, and 404 otherwise. Any other request
-// fails the test.
+// the fixture's workflow by ID or name, and 404 otherwise. It first answers
+// serverErrors bulk reads with 502. Any other request fails the test.
 type workflowReadMock struct {
-	t        *testing.T
-	fixture  []byte
-	mu       sync.Mutex
-	requests []workflowReadRequest
+	t            *testing.T
+	fixture      []byte
+	serverErrors int
+	mu           sync.Mutex
+	requests     []workflowReadRequest
 }
 
 func (m *workflowReadMock) client() *atlassian.Client {
@@ -53,7 +54,15 @@ func (m *workflowReadMock) client() *atlassian.Client {
 		}
 		m.mu.Lock()
 		m.requests = append(m.requests, body)
+		failing := m.serverErrors > 0
+		if failing {
+			m.serverErrors--
+		}
 		m.mu.Unlock()
+		if failing {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 
 		if m.fixture == nil ||
 			!(slices.Contains(body.WorkflowIDs, fixtureWorkflowID) || slices.Contains(body.WorkflowNames, fixtureWorkflowName)) {
@@ -301,6 +310,24 @@ func TestWorkflowResourceRead_NotFound(t *testing.T) {
 	}
 	if !resp.State.Raw.IsNull() {
 		t.Error("state is not null, want the resource removed")
+	}
+}
+
+// TestWorkflowResourceRead_RetriesServerError sends the bulk read again
+// after a server error, since a read is safe to repeat.
+func TestWorkflowResourceRead_RetriesServerError(t *testing.T) {
+	mock := &workflowReadMock{t: t, fixture: readFixture(t), serverErrors: 1}
+	r := &workflowResource{client: mock.client()}
+
+	resp := readWorkflowState(t, r, fixtureWorkflowID, nil)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Read: %v", resp.Diagnostics)
+	}
+	if resp.State.Raw.IsNull() {
+		t.Error("state is null, want the workflow")
+	}
+	if len(mock.requests) != 2 {
+		t.Errorf("bulk reads = %d, want 2", len(mock.requests))
 	}
 }
 
