@@ -10,7 +10,7 @@ import (
 // the given entity ID and version 0. Each status keeps its reference, layout
 // and properties; each transition keeps its ID, a transition without
 // conditions reads back with an empty condition group, and every rule gets a
-// new ID. A system:restrict-issue-transition condition gets the parameters
+// new ID, a transition screen's included. A system:restrict-issue-transition condition gets the parameters
 // the request leaves out, empty, as Jira Cloud stores them. The response's
 // statuses are the create request's. The mocks in this package and in
 // jira_test use it as Jira's side of the create.
@@ -47,6 +47,7 @@ func ApplyWorkflowCreate(create []byte, id string) ([]byte, error) {
 		for _, key := range []string{"validators", "actions", "triggers"} {
 			assignRuleIDs(tm[key], newID)
 		}
+		assignRuleIDs([]interface{}{tm["transitionScreen"]}, newID)
 		if c, ok := tm["conditions"].(map[string]interface{}); ok {
 			assignConditionIDs(c, newID)
 			fillRestrictParameters(c)

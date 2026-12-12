@@ -113,9 +113,10 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 		Description: "Manages a Jira Cloud workflow: its name, description, statuses and transitions. " +
 			"A change to an existing workflow is an in-place update, never a replacement. The provider " +
 			"sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what " +
-			"it does not manage as Jira holds it: the diagram layout, status properties, transition screens " +
-			"and the IDs of rules that stay. Jira applies the update to the live workflow, even when " +
-			"projects use it, with no draft workflow scheme. Two changes are refused before Jira changes " +
+			"it does not manage as Jira holds it: the diagram layout, status properties, transition events " +
+			"and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. " +
+			"Jira applies the update to the live workflow, even when projects use it, with no draft " +
+			"workflow scheme. Two changes are refused before Jira changes " +
 			"anything: a new " +
 			"`name`, because Jira's API cannot rename a workflow, and removing a status from a workflow " +
 			"that projects use, because Jira then needs status mappings, which this version does not send. " +
@@ -647,6 +648,13 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 	} else {
 		resp.Diagnostics.Append(plan.Transitions.ElementsAs(ctx, &transitions, false)...)
 		if resp.Diagnostics.HasError() {
+			return
+		}
+		if unmanaged := unmanagedTransitionScreens(live.Transitions, transitions); len(unmanaged) > 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("transitions"), "Transition screen cannot be managed",
+				"These transitions have a screen rule that screen_id cannot manage:\n- "+
+					strings.Join(unmanaged, "\n- ")+"\n\nNothing was changed in Jira. Remove the rule in Jira's "+
+					"workflow editor, or leave transitions out of the configuration to keep it.")
 			return
 		}
 	}

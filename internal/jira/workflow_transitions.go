@@ -23,8 +23,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// transitionIDPattern is the form Jira requires of a transition ID.
-var transitionIDPattern = regexp.MustCompile(`^[0-9]+$`)
+// numericIDPattern is the form of a transition ID, which Jira requires, and
+// of a screen ID.
+var numericIDPattern = regexp.MustCompile(`^[0-9]+$`)
+
+// transitionScreenRuleKey is the rule key of a transition's screen in the
+// bulk workflow APIs. Its one parameter, screenId, names the screen.
+const transitionScreenRuleKey = "system:transition-screen"
 
 // maxConditionDepth is how many levels of condition groups the schema holds:
 // a transition's own group, the groups in it, and the groups in those.
@@ -159,6 +164,7 @@ type workflowTransitionValue struct {
 	Actions     []workflowRuleValue      `tfsdk:"actions"`
 	Triggers    []workflowRuleValue      `tfsdk:"triggers"`
 	Properties  map[string]string        `tfsdk:"properties"`
+	ScreenID    *string                  `tfsdk:"screen_id"`
 }
 
 type workflowRuleValue struct {
@@ -275,7 +281,7 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 			mapplanmodifier.UseStateForUnknown(),
 		},
 		Validators: []validator.Map{
-			mapvalidator.KeysAre(stringvalidator.RegexMatches(transitionIDPattern,
+			mapvalidator.KeysAre(stringvalidator.RegexMatches(numericIDPattern,
 				"must be a transition ID: digits only, as Jira requires")),
 		},
 		NestedObject: schema.NestedAttributeObject{
@@ -324,6 +330,17 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 					Optional:    true,
 					Computed:    true,
 					Default:     mapdefault.StaticValue(types.MapValueMust(types.StringType, emptyStringMapDefault())),
+				},
+				"screen_id": schema.StringAttribute{
+					Description: "The ID of the screen shown when the transition is made, for example to " +
+						"collect fields. Leave it out for no screen: when `transitions` is set, a transition " +
+						"that has a screen in Jira loses it on the next update. With `transitions` left out, " +
+						"screens stay as Jira holds them. A screen rule other than `system:transition-screen` " +
+						"reads as no screen. It is kept as Jira holds it when `transitions` is left out, and " +
+						"an update that sets `transitions` stops with an error.",
+					Optional: true,
+					Validators: []validator.String{stringvalidator.RegexMatches(numericIDPattern,
+						"must be a screen ID: digits only")},
 				},
 			},
 		},
@@ -397,6 +414,11 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 			to = &id
 		}
 
+		screenID, err := transitionScreenFromAPI(t.TransitionScreen)
+		if err != nil {
+			return nil, fmt.Errorf("transition %q (%s): %w", t.Name, t.ID, err)
+		}
+
 		transitions[t.ID] = workflowTransitionValue{
 			Name:        t.Name,
 			Description: t.Description,
@@ -408,9 +430,46 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 			Actions:     rulesFromAPI(t.Actions),
 			Triggers:    rulesFromAPI(t.Triggers),
 			Properties:  stringMapOrEmpty(t.Properties),
+			ScreenID:    screenID,
 		}
 	}
 	return transitions, nil
+}
+
+// transitionScreenFromAPI returns the ID of the screen a transition shows, or
+// nil when it shows none. A screen rule screen_id cannot manage, with another
+// key or no screen, also reads as nil: Read cannot tell whether the
+// configuration sets transitions. Update refuses such a rule when it does,
+// and keeps it as Jira holds it when it does not.
+func transitionScreenFromAPI(raw json.RawMessage) (*string, error) {
+	rule, err := transitionScreenRule(raw)
+	if err != nil || !managedTransitionScreen(rule) {
+		return nil, err
+	}
+	id := rule.Parameters["screenId"]
+	return &id, nil
+}
+
+// managedTransitionScreen reports whether a screen rule is one screen_id
+// manages: system:transition-screen naming a screen.
+func managedTransitionScreen(rule *workflowRuleAPI) bool {
+	return rule != nil && rule.RuleKey == transitionScreenRuleKey && rule.Parameters["screenId"] != ""
+}
+
+// transitionScreenRule decodes a transition's screen rule, or returns nil
+// when the transition has none.
+func transitionScreenRule(raw json.RawMessage) (*workflowRuleAPI, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var rule workflowRuleAPI
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return nil, fmt.Errorf("decoding its transition screen: %w", err)
+	}
+	if rule.RuleKey == "" {
+		return nil, nil
+	}
+	return &rule, nil
 }
 
 func rulesFromAPI(rules []workflowRuleAPI) []workflowRuleValue {
