@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 )
 
 // workflowSchemeStatusMapping is one entry of status_mappings: issues of the
@@ -106,11 +108,12 @@ type workflowSchemeUpdateRequest struct {
 }
 
 // readWorkflowSchemeForUpdate reads the scheme's version and the IDs of its
-// workflows through Jira's bulk workflow scheme read.
+// workflows through Jira's bulk workflow scheme read. The read is a POST that
+// changes nothing, so the client may retry it after a server error.
 func (r *workflowSchemeResource) readWorkflowSchemeForUpdate(ctx context.Context, id string) (*workflowSchemeReadItem, error) {
 	var result []workflowSchemeReadItem
 	status, err := r.client.PostWithStatus(ctx, "/rest/api/3/workflowscheme/read",
-		map[string][]string{"workflowSchemeIds": {id}}, &result)
+		map[string][]string{"workflowSchemeIds": {id}}, &result, atlassian.Idempotent())
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +153,7 @@ func (r *workflowSchemeResource) workflowIDsByName(ctx context.Context, current 
 		Workflows []workflowSchemeWorkflowRef `json:"workflows"`
 	}
 	status, err := r.client.PostWithStatus(ctx, "/rest/api/3/workflows",
-		workflowReadRequest{WorkflowNames: unknown}, &found)
+		workflowReadRequest{WorkflowNames: unknown}, &found, atlassian.Idempotent())
 	if err != nil {
 		return nil, fmt.Errorf("looking up workflows %s: %w", strings.Join(unknown, ", "), err)
 	}
@@ -255,8 +258,14 @@ func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, b
 	if err != nil {
 		return fmt.Errorf("reading Jira's answer: %w", err)
 	}
+	// The client does not retry this POST after a server error, because Jira
+	// may have applied the update before it failed.
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("the update got a server error (HTTP %d) and may have applied in Jira; "+
+			"plan again to see what Jira holds: %s", resp.StatusCode, raw)
+	}
 	if resp.StatusCode != http.StatusSeeOther && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return &workflowSchemeUpdateRefusedError{status: resp.StatusCode, body: string(raw)}
+		return fmt.Errorf("the update was refused (HTTP %d): %s", resp.StatusCode, raw)
 	}
 
 	var task workflowSchemeTask
@@ -277,17 +286,6 @@ func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, b
 	return nil
 }
 
-// workflowSchemeUpdateRefusedError is an answer to the update that is
-// neither a success nor a task.
-type workflowSchemeUpdateRefusedError struct {
-	status int
-	body   string
-}
-
-func (e *workflowSchemeUpdateRefusedError) Error() string {
-	return fmt.Sprintf("the update was refused (HTTP %d): %s", e.status, e.body)
-}
-
 // readSettledWorkflowScheme reads the scheme once any task Jira runs on it
 // has ended, so its version and workflows are final.
 func (r *workflowSchemeResource) readSettledWorkflowScheme(ctx context.Context, id string) (*workflowSchemeReadItem, error) {
@@ -299,31 +297,6 @@ func (r *workflowSchemeResource) readSettledWorkflowScheme(ctx context.Context, 
 		return nil, fmt.Errorf("waiting for the scheme's earlier task: %w", err)
 	}
 	return r.readWorkflowSchemeForUpdate(ctx, id)
-}
-
-// workflowSchemeHas reports whether the scheme already has what the update
-// sets: its name, description, default workflow and issue type workflows.
-func workflowSchemeHas(live *workflowSchemeReadItem, body workflowSchemeUpdateRequest) bool {
-	if live.Name != body.Name || live.Description != body.Description || live.DefaultWorkflow == nil {
-		return false
-	}
-	// An update without a default workflow gives the scheme Jira's classic one.
-	if body.DefaultWorkflowID != "" && live.DefaultWorkflow.ID != body.DefaultWorkflowID ||
-		body.DefaultWorkflowID == "" && live.DefaultWorkflow.Name != "jira" {
-		return false
-	}
-	want, have := map[string]string{}, map[string]string{}
-	for _, a := range body.WorkflowsForIssueTypes {
-		for _, issueType := range a.IssueTypeIDs {
-			want[issueType] = a.WorkflowID
-		}
-	}
-	for _, a := range live.WorkflowsForIssueTypes {
-		for _, issueType := range a.IssueTypeIDs {
-			have[issueType] = a.Workflow.ID
-		}
-	}
-	return maps.Equal(want, have)
 }
 
 // updateWorkflowScheme gives the scheme the planned name, description and
@@ -352,7 +325,7 @@ func (r *workflowSchemeResource) updateWorkflowScheme(ctx context.Context, id, n
 	var required workflowSchemeRequiredMappings
 	if err := r.client.Post(ctx, "/rest/api/3/workflowscheme/update/mappings", workflowSchemeRequiredMappingsRequest{
 		ID: id, DefaultWorkflowID: ids[defaultWorkflow], WorkflowsForIssueTypes: associations,
-	}, &required); err != nil {
+	}, &required, atlassian.Idempotent()); err != nil {
 		return nil, fmt.Errorf("asking Jira which status mappings the change needs: %w", err)
 	}
 	overrides, missing, unused := statusMappingsFor(required, configured)
@@ -369,18 +342,7 @@ func (r *workflowSchemeResource) updateWorkflowScheme(ctx context.Context, id, n
 		WorkflowsForIssueTypes:            associations,
 		StatusMappingsByIssueTypeOverride: overrides,
 	}
-	err = r.sendWorkflowSchemeUpdate(ctx, body)
-	// The client retries an update Jira answers with a server error. When
-	// Jira applied it anyway, the retry carries the old version and gets 409,
-	// as does an update while another task runs on the scheme. Either way the
-	// update stands if the scheme now has what it sets.
-	var refused *workflowSchemeUpdateRefusedError
-	if errors.As(err, &refused) && refused.status == http.StatusConflict {
-		if live, readErr := r.readSettledWorkflowScheme(ctx, id); readErr == nil && workflowSchemeHas(live, body) {
-			return unused, nil
-		}
-	}
-	if err != nil {
+	if err := r.sendWorkflowSchemeUpdate(ctx, body); err != nil {
 		return nil, err
 	}
 	return unused, nil

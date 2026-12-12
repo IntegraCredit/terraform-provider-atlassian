@@ -139,11 +139,17 @@ func (s *workflowSchemeMockState) readItem() map[string]interface{} {
 // does, and reports whether the request was one of its endpoints: the bulk
 // scheme read, the workflow lookup by name, the required status mappings, the
 // update and its task. An update that moves issues answers 303 with the task,
-// and a Location header unless noTaskLocation is set. serverErrorAfterApply
-// and conflict make the update fail as described on the state.
+// and a Location header unless noTaskLocation is set. serverErrorAfterApply,
+// conflict and readServerErrors make requests fail as described on the state.
 func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if r.Method == http.MethodPost && s.readServerErrors[r.URL.Path] {
+		delete(s.readServerErrors, r.URL.Path)
+		http.Error(w, `{"errorMessages":["Bad gateway"]}`, http.StatusBadGateway)
+		return true
+	}
 
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflowscheme/read":
