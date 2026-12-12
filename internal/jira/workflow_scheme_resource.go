@@ -141,7 +141,8 @@ func (r *workflowSchemeResource) Schema(_ context.Context, _ resource.SchemaRequ
 }
 
 // ValidateConfig refuses two status mappings for the same status of the same
-// issue type.
+// issue type. It skips values not known at plan; Terraform calls it again at
+// apply, when they are known, before Update.
 func (r *workflowSchemeResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var mappings types.Set
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_mappings"), &mappings)...)
