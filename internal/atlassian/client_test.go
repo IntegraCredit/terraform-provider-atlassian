@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -444,4 +445,104 @@ func TestPostWithStatus(t *testing.T) {
 	if err == nil || status != http.StatusBadRequest {
 		t.Errorf("bad request: status %d, err %v; want 400 and an error", status, err)
 	}
+}
+
+// serverErrorOnce answers 502 to the first request and 200 to the rest, and
+// counts the requests.
+func serverErrorOnce(t *testing.T) (*Client, *atomic.Int32) {
+	t.Helper()
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			w.Write([]byte(`{"errorMessages":["bad gateway"]}`)) //nolint:errcheck
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok": true}`)) //nolint:errcheck
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	return client, &attempts
+}
+
+// TestServerErrorRetry retries a server error for an idempotent request and
+// returns it at once for a POST or PATCH, unless the request is marked
+// Idempotent.
+func TestServerErrorRetry(t *testing.T) {
+	tests := []struct {
+		method       string
+		opts         []RequestOption
+		wantAttempts int32
+		wantStatus   int
+	}{
+		{method: http.MethodGet, wantAttempts: 2, wantStatus: http.StatusOK},
+		{method: http.MethodPut, wantAttempts: 2, wantStatus: http.StatusOK},
+		{method: http.MethodDelete, wantAttempts: 2, wantStatus: http.StatusOK},
+		{method: http.MethodPost, wantAttempts: 1, wantStatus: http.StatusBadGateway},
+		{method: http.MethodPatch, wantAttempts: 1, wantStatus: http.StatusBadGateway},
+		{method: http.MethodPost, opts: []RequestOption{Idempotent()}, wantAttempts: 2, wantStatus: http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		name := tt.method
+		if len(tt.opts) > 0 {
+			name += " idempotent"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, attempts := serverErrorOnce(t)
+
+			resp, err := client.Do(context.Background(), tt.method, "/test", []byte(`{}`), tt.opts...)
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			defer resp.Body.Close()
+
+			if got := attempts.Load(); got != tt.wantAttempts {
+				t.Errorf("attempts = %d, want %d", got, tt.wantAttempts)
+			}
+			if resp.StatusCode != tt.wantStatus {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+		})
+	}
+}
+
+// TestPostServerError fails a POST that ends in a server error, with Jira's
+// answer, without sending it again. Marked Idempotent, the POST is retried.
+func TestPostServerError(t *testing.T) {
+	t.Run("not retried", func(t *testing.T) {
+		t.Parallel()
+		client, attempts := serverErrorOnce(t)
+
+		err := client.Post(context.Background(), "/create", map[string]string{"name": "x"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "POST /create: unexpected status 502") ||
+			!strings.Contains(err.Error(), "bad gateway") {
+			t.Errorf("error = %v, want the 502 with Jira's message", err)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("attempts = %d, want 1", got)
+		}
+	})
+
+	t.Run("idempotent", func(t *testing.T) {
+		t.Parallel()
+		client, attempts := serverErrorOnce(t)
+
+		status, err := client.PostWithStatus(context.Background(), "/read", map[string]string{}, nil, Idempotent())
+		if err != nil {
+			t.Fatalf("unexpected error: %s", err)
+		}
+		if status != http.StatusOK {
+			t.Errorf("status = %d, want 200", status)
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("attempts = %d, want 2", got)
+		}
+	})
 }

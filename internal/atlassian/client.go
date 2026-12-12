@@ -135,9 +135,45 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body *byte
 	return req, nil
 }
 
-// Do executes an HTTP request with retry logic for rate limits and server errors.
-// The body parameter uses bytes.NewReader so it can be replayed on retries.
-func (c *Client) Do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+// RequestOption changes how the client sends one request.
+type RequestOption func(*requestOptions)
+
+type requestOptions struct {
+	idempotent bool
+}
+
+// Idempotent marks a request as safe to send more than once, so the client
+// retries it after a server error. Use it for a POST that only reads or
+// checks, such as Jira's bulk reads and validations. GET, HEAD, PUT, DELETE
+// and OPTIONS requests are idempotent already.
+func Idempotent() RequestOption {
+	return func(o *requestOptions) { o.idempotent = true }
+}
+
+// idempotentMethod reports whether sending a request with the method twice
+// has the same effect as sending it once.
+func idempotentMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions:
+		return true
+	}
+	return false
+}
+
+// Do executes an HTTP request. It retries a rate-limited request (429)
+// whatever its method, because the server did not process it. It retries a
+// server error (5xx) only for an idempotent request: the server may have
+// applied a POST or PATCH before it failed, and sending it again could, for
+// example, create something twice. For any other request, Do returns the
+// server error's response. The body parameter uses bytes.NewReader so it
+// can be replayed on retries.
+func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts ...RequestOption) (*http.Response, error) {
+	var options requestOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	retryServerErrors := options.idempotent || idempotentMethod(method)
+
 	var bodyReader *bytes.Reader
 	if body != nil {
 		bodyReader = bytes.NewReader(body)
@@ -172,8 +208,8 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) (*htt
 			continue
 		}
 
-		// Server error — retry with exponential backoff
-		if resp.StatusCode >= 500 {
+		// Server error — retry an idempotent request with exponential backoff
+		if resp.StatusCode >= 500 && retryServerErrors {
 			_ = resp.Body.Close()
 			if attempt == maxRetries {
 				return nil, fmt.Errorf("server error (HTTP %d) after %d retries", resp.StatusCode, maxRetries)
@@ -233,13 +269,14 @@ func (c *Client) GetWithStatus(ctx context.Context, path string, v interface{}) 
 }
 
 // Post performs a POST request with a JSON body and decodes the response into v.
-func (c *Client) Post(ctx context.Context, path string, body interface{}, v interface{}) error {
+// It retries a server error only when opts include Idempotent.
+func (c *Client) Post(ctx context.Context, path string, body interface{}, v interface{}, opts ...RequestOption) error {
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("marshaling request body: %w", err)
 	}
 
-	resp, err := c.Do(ctx, "POST", path, jsonBody)
+	resp, err := c.Do(ctx, "POST", path, jsonBody, opts...)
 	if err != nil {
 		return err
 	}
@@ -259,14 +296,15 @@ func (c *Client) Post(ctx context.Context, path string, body interface{}, v inte
 
 // PostWithStatus performs a POST request with a JSON body and returns the status code.
 // On 404, returns (404, nil), like GetWithStatus. Jira's bulk reads are POSTs
-// and answer 404 when nothing matches.
-func (c *Client) PostWithStatus(ctx context.Context, path string, body interface{}, v interface{}) (int, error) {
+// and answer 404 when nothing matches. It retries a server error only when
+// opts include Idempotent.
+func (c *Client) PostWithStatus(ctx context.Context, path string, body interface{}, v interface{}, opts ...RequestOption) (int, error) {
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
 		return 0, fmt.Errorf("marshaling request body: %w", err)
 	}
 
-	resp, err := c.Do(ctx, "POST", path, jsonBody)
+	resp, err := c.Do(ctx, "POST", path, jsonBody, opts...)
 	if err != nil {
 		return 0, err
 	}
@@ -316,13 +354,14 @@ func (c *Client) Put(ctx context.Context, path string, body interface{}, v inter
 }
 
 // Patch performs a PATCH request with a JSON body and decodes the response into v.
-func (c *Client) Patch(ctx context.Context, path string, body interface{}, v interface{}) error {
+// It retries a server error only when opts include Idempotent.
+func (c *Client) Patch(ctx context.Context, path string, body interface{}, v interface{}, opts ...RequestOption) error {
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("marshaling request body: %w", err)
 	}
 
-	resp, err := c.Do(ctx, "PATCH", path, jsonBody)
+	resp, err := c.Do(ctx, "PATCH", path, jsonBody, opts...)
 	if err != nil {
 		return err
 	}
