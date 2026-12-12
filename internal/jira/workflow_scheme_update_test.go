@@ -162,9 +162,9 @@ func TestAccWorkflowSchemeResource_updateInUse(t *testing.T) {
 				ExpectError: regexp.MustCompile(`(?s)Status mappings needed.*issue type 10002, status 3 \(In Progress\).*Nothing was changed in Jira`),
 			},
 			{
-				Config:   issueTypeChanged,
+				Config:           issueTypeChanged,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
-				Check:    checkScheme(state, 1, "Old Workflow", "New Workflow", map[string]string{"10001": "10000", "10002": "3"}),
+				Check:            checkScheme(state, 1, "Old Workflow", "New Workflow", map[string]string{"10001": "10000", "10002": "3"}),
 			},
 			// With the mapping, the change applies. Jira answers without a Location this time.
 			{
@@ -209,9 +209,9 @@ func TestAccWorkflowSchemeResource_updateInUse(t *testing.T) {
 }
 
 // TestAccWorkflowSchemeResource_updateAppliedThenServerError applies an update
-// that Jira answers with 502. The client's retry gets 409 because the version
-// moved on, and the provider finds the scheme already updated. A 409 for an
-// update that did not apply still fails.
+// that Jira answers with 502. The client does not retry the POST, so the apply
+// fails after one update, and the next plan finds the scheme already updated.
+// A 409 fails too.
 func TestAccWorkflowSchemeResource_updateAppliedThenServerError(t *testing.T) {
 	state := newInUseSchemeServer(t)
 	renamed := strings.Replace(inUseSchemeConfig("Old Workflow", "Old Workflow"),
@@ -229,7 +229,12 @@ func TestAccWorkflowSchemeResource_updateAppliedThenServerError(t *testing.T) {
 					defer state.mu.Unlock()
 					state.serverErrorAfterApply = true
 				},
-				Config: renamed,
+				Config:      renamed,
+				ExpectError: regexp.MustCompile(`(?s)server error \(HTTP 502\) and may have applied.*Bad gateway`),
+			},
+			{
+				Config:           renamed,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(schemeAddress, "description", "Renamed"),
 					func(*terraform.State) error {
@@ -244,10 +249,6 @@ func TestAccWorkflowSchemeResource_updateAppliedThenServerError(t *testing.T) {
 				),
 			},
 			{
-				Config:   renamed,
-				PlanOnly: true,
-			},
-			{
 				PreConfig: func() {
 					state.mu.Lock()
 					defer state.mu.Unlock()
@@ -255,6 +256,47 @@ func TestAccWorkflowSchemeResource_updateAppliedThenServerError(t *testing.T) {
 				},
 				Config:      inUseSchemeConfig("Old Workflow", "Old Workflow"),
 				ExpectError: regexp.MustCompile(`the update was refused \(HTTP 409\)`),
+			},
+		},
+	})
+}
+
+// TestAccWorkflowSchemeResource_updateRetriesReads answers each read the
+// update makes with 502 once. The reads change nothing, so the client retries
+// them and the update applies.
+func TestAccWorkflowSchemeResource_updateRetriesReads(t *testing.T) {
+	state := newInUseSchemeServer(t)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: inUseSchemeConfig("Old Workflow", "Old Workflow"),
+			},
+			{
+				PreConfig: func() {
+					state.mu.Lock()
+					defer state.mu.Unlock()
+					state.inUse = true
+					state.issueStatus = map[string]string{"10001": "3"}
+					state.readServerErrors = map[string]bool{
+						"/rest/api/3/workflowscheme/read":            true,
+						"/rest/api/3/workflows":                      true,
+						"/rest/api/3/workflowscheme/update/mappings": true,
+					}
+				},
+				Config: inUseSchemeConfig("Old Workflow", "New Workflow", "10001:3:10000"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkScheme(state, 1, "Old Workflow", "New Workflow", map[string]string{"10001": "10000"}),
+					func(*terraform.State) error {
+						state.mu.Lock()
+						defer state.mu.Unlock()
+						if len(state.readServerErrors) > 0 {
+							return fmt.Errorf("these reads were never sent: %v", state.readServerErrors)
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})
@@ -276,9 +318,9 @@ func TestAccWorkflowSchemeResource_updateUnknownWorkflow(t *testing.T) {
 				ExpectError: regexp.MustCompile(`no workflow in Jira is named "Missing Workflow"`),
 			},
 			{
-				Config:   inUseSchemeConfig("Old Workflow", "Old Workflow"),
+				Config:           inUseSchemeConfig("Old Workflow", "Old Workflow"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
-				Check:    checkScheme(state, 0, "Old Workflow", "Old Workflow", nil),
+				Check:            checkScheme(state, 0, "Old Workflow", "Old Workflow", nil),
 			},
 		},
 	})

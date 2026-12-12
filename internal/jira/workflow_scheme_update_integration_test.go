@@ -444,7 +444,7 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 					`Nothing was changed in Jira`, issueTypeID, rName)),
 			},
 			{
-				Config:   config(0),
+				Config:           config(0),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					issueIn(&issue, "doing"),
@@ -505,7 +505,7 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 					`Nothing was changed in Jira`, subtaskTypeID, rName)),
 			},
 			{
-				Config:   config(4),
+				Config:           config(4),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					issueIn(&subtask, "doing"),

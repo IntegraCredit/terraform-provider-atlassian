@@ -38,6 +38,9 @@ type workflowSchemeMockState struct {
 	serverErrorAfterApply bool
 	// conflict makes every update answer 409 without applying.
 	conflict bool
+	// readServerErrors makes the next request to each of these read paths
+	// answer 502.
+	readServerErrors map[string]bool
 }
 
 func (s *workflowSchemeMockState) set(id int64, name, description, defaultWorkflow string, mappings map[string]string) {
