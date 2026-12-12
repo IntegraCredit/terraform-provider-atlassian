@@ -26,6 +26,21 @@ type workflowSchemeMockState struct {
 	description       string
 	defaultWorkflow   string
 	issueTypeMappings map[string]string
+
+	// What the update API fake in workflow_scheme_update_fake_test.go keeps.
+	version        int64
+	inUse          bool
+	issueStatus    map[string]string
+	noTaskLocation bool
+	updates        []json.RawMessage
+	taskPolls      int
+	// serverErrorAfterApply makes the next update apply and then answer 502.
+	serverErrorAfterApply bool
+	// conflict makes every update answer 409 without applying.
+	conflict bool
+	// readServerErrors makes the next request to each of these read paths
+	// answer 502.
+	readServerErrors map[string]bool
 }
 
 func (s *workflowSchemeMockState) set(id int64, name, description, defaultWorkflow string, mappings map[string]string) {
@@ -34,8 +49,15 @@ func (s *workflowSchemeMockState) set(id int64, name, description, defaultWorkfl
 	s.id = id
 	s.name = name
 	s.description = description
+	// Jira gives a scheme created without a default workflow the classic one.
+	if defaultWorkflow == "" {
+		defaultWorkflow = "jira"
+	}
 	s.defaultWorkflow = defaultWorkflow
 	s.issueTypeMappings = mappings
+	if s.version == 0 {
+		s.version = 1
+	}
 }
 
 func (s *workflowSchemeMockState) clear() {
@@ -74,6 +96,9 @@ func newWorkflowSchemeMockServer(state *workflowSchemeMockState) *httptest.Serve
 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if state.serveUpdateAPI(w, r) {
+			return
+		}
 
 		switch {
 		// Create
@@ -486,6 +511,9 @@ func newWorkflowSchemeListMockServer(state *workflowSchemeMockState) *httptest.S
 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if state.serveUpdateAPI(w, r) {
+			return
+		}
 
 		switch {
 		// Create
