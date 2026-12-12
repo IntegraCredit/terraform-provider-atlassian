@@ -417,7 +417,7 @@ func (r *workflowResource) validateWorkflow(ctx context.Context, apiPath, name s
 		ValidationOptions: workflowValidationOptions{Levels: []string{"ERROR", "WARNING"}},
 	}
 	var result workflowValidationResponse
-	if err := r.client.Post(ctx, apiPath, request, &result); err != nil {
+	if err := r.client.Post(ctx, apiPath, request, &result, atlassian.Idempotent()); err != nil {
 		return nil, diags, err
 	}
 
@@ -472,7 +472,7 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 // returns the map from status reference to status ID.
 func (r *workflowResource) fetchWorkflow(ctx context.Context, body workflowReadRequest) (*workflowReadItem, map[string]string, error) {
 	var result workflowReadResponse
-	status, err := r.client.PostWithStatus(ctx, "/rest/api/3/workflows", body, &result)
+	status, err := r.client.PostWithStatus(ctx, "/rest/api/3/workflows", body, &result, atlassian.Idempotent())
 	if err != nil {
 		return nil, nil, err
 	}
