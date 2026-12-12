@@ -445,7 +445,7 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 			},
 			{
 				Config:   config(0),
-				PlanOnly: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					issueIn(&issue, "doing"),
 					schemeAsInJira(rName, "full", "full"),
@@ -506,7 +506,7 @@ func TestIntegrationWorkflowSchemeResource_updateInUse(t *testing.T) {
 			},
 			{
 				Config:   config(4),
-				PlanOnly: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					issueIn(&subtask, "doing"),
 					schemeAsInJira(rName+"-renamed", "full", "full"),

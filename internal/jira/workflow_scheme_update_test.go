@@ -163,7 +163,7 @@ func TestAccWorkflowSchemeResource_updateInUse(t *testing.T) {
 			},
 			{
 				Config:   issueTypeChanged,
-				PlanOnly: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check:    checkScheme(state, 1, "Old Workflow", "New Workflow", map[string]string{"10001": "10000", "10002": "3"}),
 			},
 			// With the mapping, the change applies. Jira answers without a Location this time.
@@ -277,7 +277,7 @@ func TestAccWorkflowSchemeResource_updateUnknownWorkflow(t *testing.T) {
 			},
 			{
 				Config:   inUseSchemeConfig("Old Workflow", "Old Workflow"),
-				PlanOnly: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check:    checkScheme(state, 0, "Old Workflow", "Old Workflow", nil),
 			},
 		},
@@ -285,9 +285,19 @@ func TestAccWorkflowSchemeResource_updateUnknownWorkflow(t *testing.T) {
 }
 
 // TestAccWorkflowSchemeResource_duplicateStatusMappings refuses two mappings
-// for the same status of the same issue type.
+// for the same status of the same issue type. The plan refuses them when
+// their values are known. When one is known only at apply, Terraform
+// validates the configuration again then, and the apply stops before Jira
+// changes anything.
 func TestAccWorkflowSchemeResource_duplicateStatusMappings(t *testing.T) {
-	newInUseSchemeServer(t)
+	state := newInUseSchemeServer(t)
+	// The issue type of the second mapping is known only once terraform_data
+	// is created, so the plan cannot compare it.
+	const deferred = `
+resource "terraform_data" "issue_type" {
+  input = "10001"
+}
+`
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -296,6 +306,19 @@ func TestAccWorkflowSchemeResource_duplicateStatusMappings(t *testing.T) {
 				Config:      inUseSchemeConfig("Old Workflow", "Old Workflow", "10001:3:10000", "10001:3:10002"),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`(?s)Duplicate status mapping.*issue type 10001 in status 3`),
+			},
+			{
+				Config: deferred + inUseSchemeConfig("Old Workflow", "Old Workflow"),
+			},
+			{
+				Config: deferred + inUseSchemeConfig("Old Workflow", "New Workflow",
+					"10001:3:10000", "${terraform_data.issue_type.output}:3:10002"),
+				ExpectError: regexp.MustCompile(`(?s)Duplicate status mapping.*issue type 10001 in status 3`),
+			},
+			{
+				Config:           deferred + inUseSchemeConfig("Old Workflow", "Old Workflow"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check:            checkScheme(state, 0, "Old Workflow", "Old Workflow", nil),
 			},
 		},
 	})
