@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.15...v0.2.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* when transitions is set, a transition without screen_id loses its screen in Jira on the next update. Add screen_id to the transitions that should keep theirs.
+
+### Features
+
+* set transition screens on workflow transitions ([9ba3b3a](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/9ba3b3af353bac3fb35f9dee242cb111e4f61321))
+* set transition screens on workflow transitions ([a7534b5](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/a7534b5b8448167ff32d82646950b41e2372c314))
+
+
+### Bug Fixes
+
+* keep transition screen rules that screen_id cannot manage ([18357a0](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/18357a030dc5f32673bb3d80dd2962d7fb4ede1e))
+* refuse unmanaged screen rules and keep screen rule parameters ([cd149c4](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/cd149c49960c7e74ea6b58119a2867352c4cb884))
+
 ## [0.1.15](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.14...v0.1.15) (2026-12-14)
 
 
