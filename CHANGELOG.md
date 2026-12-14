@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.15](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.14...v0.1.15) (2026-12-14)
+
+
+### Bug Fixes
+
+* stop retrying POST and PATCH requests after a server error ([27ccae8](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/27ccae8c8b29dc61c7b32ecb489d56ab6c684172))
+* stop retrying POST and PATCH requests after a server error ([ef18982](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/ef1898274bf7efc7b06386147b01efb10604bf27))
+
 ## [0.1.14](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.13...v0.1.14) (2026-12-11)
 
 
