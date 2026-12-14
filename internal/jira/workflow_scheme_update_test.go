@@ -119,13 +119,15 @@ func TestAccWorkflowSchemeResource_updateInUse(t *testing.T) {
 					checkScheme(state, 0, "Old Workflow", "Old Workflow", nil),
 				),
 			},
-			// A project now uses the scheme, with issues of both issue types in progress.
+			// A project now uses the scheme, with issues of both issue types in
+			// progress. Jira names the task only in the Location header.
 			{
 				PreConfig: func() {
 					state.mu.Lock()
 					defer state.mu.Unlock()
 					state.inUse = true
 					state.issueStatus = map[string]string{"10001": "3", "10002": "3"}
+					state.noTaskBody = true
 				},
 				Config:           issueTypeChanged,
 				ConfigPlanChecks: update,
@@ -166,11 +168,13 @@ func TestAccWorkflowSchemeResource_updateInUse(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check:            checkScheme(state, 1, "Old Workflow", "New Workflow", map[string]string{"10001": "10000", "10002": "3"}),
 			},
-			// With the mapping, the change applies. Jira answers without a Location this time.
+			// With the mapping, the change applies. Jira names the task only in
+			// the body this time.
 			{
 				PreConfig: func() {
 					state.mu.Lock()
 					defer state.mu.Unlock()
+					state.noTaskBody = false
 					state.noTaskLocation = true
 				},
 				Config:           inUseSchemeConfig("New Workflow", "New Workflow", "10001:3:10000", "10002:3:10002"),
@@ -293,6 +297,46 @@ func TestAccWorkflowSchemeResource_updateRetriesReads(t *testing.T) {
 						defer state.mu.Unlock()
 						if len(state.readServerErrors) > 0 {
 							return fmt.Errorf("these reads were never sent: %v", state.readServerErrors)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+// TestAccWorkflowSchemeResource_updateTaskRateLimited answers the first read
+// of the update's task with 429. The provider reads the task again and does
+// not send the update a second time.
+func TestAccWorkflowSchemeResource_updateTaskRateLimited(t *testing.T) {
+	state := newInUseSchemeServer(t)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: inUseSchemeConfig("Old Workflow", "Old Workflow"),
+			},
+			{
+				PreConfig: func() {
+					state.mu.Lock()
+					defer state.mu.Unlock()
+					state.inUse = true
+					state.issueStatus = map[string]string{"10001": "3"}
+					state.rateLimitTask = true
+				},
+				Config: inUseSchemeConfig("Old Workflow", "New Workflow", "10001:3:10000"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkScheme(state, 1, "Old Workflow", "New Workflow", map[string]string{"10001": "10000"}),
+					func(*terraform.State) error {
+						state.mu.Lock()
+						defer state.mu.Unlock()
+						if state.rateLimitTask {
+							return fmt.Errorf("the provider never read the task")
+						}
+						if state.taskPolls == 0 {
+							return fmt.Errorf("the provider did not read the task again after the 429")
 						}
 						return nil
 					},

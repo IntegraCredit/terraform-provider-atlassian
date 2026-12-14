@@ -41,6 +41,11 @@ type workflowSchemeMockState struct {
 	// readServerErrors makes the next request to each of these read paths
 	// answer 502.
 	readServerErrors map[string]bool
+	// noTaskBody makes an update that moves issues answer 303 with only the
+	// task's Location.
+	noTaskBody bool
+	// rateLimitTask makes the next task read answer 429.
+	rateLimitTask bool
 }
 
 func (s *workflowSchemeMockState) set(id int64, name, description, defaultWorkflow string, mappings map[string]string) {

@@ -140,6 +140,7 @@ type RequestOption func(*requestOptions)
 
 type requestOptions struct {
 	idempotent bool
+	noRedirect bool
 }
 
 // Idempotent marks a request as safe to send more than once, so the client
@@ -148,6 +149,19 @@ type requestOptions struct {
 // and OPTIONS requests are idempotent already.
 func Idempotent() RequestOption {
 	return func(o *requestOptions) { o.idempotent = true }
+}
+
+// NoRedirect makes Do return a redirect (3xx) as it is, instead of following
+// it. Use it for a POST that Jira redirects to a task. Do retries the request
+// it sent, so if it followed the redirect and the task read were rate
+// limited, it would send the POST again.
+func NoRedirect() RequestOption {
+	return func(o *requestOptions) { o.noRedirect = true }
+}
+
+// stopAtRedirect is the CheckRedirect of a client that does not follow redirects.
+func stopAtRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // idempotentMethod reports whether sending a request with the method twice
@@ -173,6 +187,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 		opt(&options)
 	}
 	retryServerErrors := options.idempotent || idempotentMethod(method)
+	httpClient := c.httpClient
+	if options.noRedirect {
+		noRedirect := *c.httpClient
+		noRedirect.CheckRedirect = stopAtRedirect
+		httpClient = &noRedirect
+	}
 
 	var bodyReader *bytes.Reader
 	if body != nil {
@@ -190,7 +210,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 			return nil, fmt.Errorf("creating request: %w", err)
 		}
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("executing request: %w", err)
 		}

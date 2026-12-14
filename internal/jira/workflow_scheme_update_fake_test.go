@@ -139,8 +139,9 @@ func (s *workflowSchemeMockState) readItem() map[string]interface{} {
 // does, and reports whether the request was one of its endpoints: the bulk
 // scheme read, the workflow lookup by name, the required status mappings, the
 // update and its task. An update that moves issues answers 303 with the task,
-// and a Location header unless noTaskLocation is set. serverErrorAfterApply,
-// conflict and readServerErrors make requests fail as described on the state.
+// unless noTaskBody is set, and a Location header, unless noTaskLocation is
+// set. serverErrorAfterApply, conflict, readServerErrors and rateLimitTask
+// make requests fail as described on the state.
 func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,9 +269,17 @@ func (s *workflowSchemeMockState) serveUpdateAPI(w http.ResponseWriter, r *http.
 			w.Header().Set("Location", "/rest/api/3/task/"+fakeTaskID)
 		}
 		w.WriteHeader(http.StatusSeeOther)
-		json.NewEncoder(w).Encode(map[string]string{"id": fakeTaskID, "status": "ENQUEUED"}) //nolint:errcheck
+		if !s.noTaskBody {
+			json.NewEncoder(w).Encode(map[string]string{"id": fakeTaskID, "status": "ENQUEUED"}) //nolint:errcheck
+		}
 
 	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/task/"+fakeTaskID:
+		if s.rateLimitTask {
+			s.rateLimitTask = false
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, `{"errorMessages":["Rate limit exceeded."]}`, http.StatusTooManyRequests)
+			return true
+		}
 		s.taskPolls++
 		json.NewEncoder(w).Encode(map[string]string{"id": fakeTaskID, "status": "COMPLETE"}) //nolint:errcheck
 

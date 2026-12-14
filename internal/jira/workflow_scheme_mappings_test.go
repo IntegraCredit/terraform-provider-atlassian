@@ -42,3 +42,19 @@ func TestStatusMappingsFor(t *testing.T) {
 		t.Errorf("unused = %q, want %q", unused, want)
 	}
 }
+
+// TestTaskIDFromLocation reads the task ID from the Location of Jira's 303,
+// whether the URL is absolute or a path, and ignores a URL that names no task.
+func TestTaskIDFromLocation(t *testing.T) {
+	for location, want := range map[string]string{
+		"https://example.atlassian.net/rest/api/3/task/10010": "10010",
+		"/rest/api/3/task/10010":                              "10010",
+		"/rest/api/3/workflowscheme/10000":                    "",
+		"/rest/api/3/task/":                                   "",
+		"":                                                    "",
+	} {
+		if got := taskIDFromLocation(location); got != want {
+			t.Errorf("taskIDFromLocation(%q) = %q, want %q", location, got, want)
+		}
+	}
+}

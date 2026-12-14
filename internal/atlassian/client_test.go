@@ -546,3 +546,48 @@ func TestPostServerError(t *testing.T) {
 		}
 	})
 }
+
+// TestNoRedirect checks that a request sent with NoRedirect gets the redirect
+// itself, and that other requests still follow it.
+func TestNoRedirect(t *testing.T) {
+	var taskReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/task/1" {
+			taskReads.Add(1)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Location", "/task/1")
+		w.WriteHeader(http.StatusSeeOther)
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	resp, err := client.Do(context.Background(), http.MethodPost, "/update", []byte(`{}`), NoRedirect())
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/task/1" {
+		t.Errorf("got HTTP %d with Location %q, want 303 with /task/1", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if got := taskReads.Load(); got != 0 {
+		t.Errorf("task reads = %d, want 0", got)
+	}
+
+	resp, err = client.Do(context.Background(), http.MethodPost, "/update", []byte(`{}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("got HTTP %d, want 200 from the followed redirect", resp.StatusCode)
+	}
+	if got := taskReads.Load(); got != 1 {
+		t.Errorf("task reads = %d, want 1", got)
+	}
+}

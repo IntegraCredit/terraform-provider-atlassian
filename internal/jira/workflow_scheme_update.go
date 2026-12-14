@@ -8,6 +8,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 
@@ -234,12 +236,27 @@ func statusMappingsFor(required workflowSchemeRequiredMappings, configured []wor
 }
 
 // workflowSchemeTask is the part of a Jira task the update reads. Jira
-// answers an update that moves issues with 303 and the task, or the client
-// follows the redirect to the task.
+// answers an update that moves issues with 303: the task in the body and the
+// task's URL in the Location header.
 type workflowSchemeTask struct {
 	ID      string `json:"id"`
 	Status  string `json:"status"`
 	Message string `json:"message"`
+}
+
+// taskIDFromLocation returns the task ID at the end of a task URL, such as
+// https://example.atlassian.net/rest/api/3/task/10010. It returns "" when the
+// URL names no task.
+func taskIDFromLocation(location string) string {
+	u, err := url.Parse(location)
+	if err != nil {
+		return ""
+	}
+	dir, id := path.Split(u.Path)
+	if !strings.HasSuffix(dir, "/task/") {
+		return ""
+	}
+	return id
 }
 
 // sendWorkflowSchemeUpdate sends the update and waits for the task that moves
@@ -249,7 +266,10 @@ func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, b
 	if err != nil {
 		return fmt.Errorf("marshaling request body: %w", err)
 	}
-	resp, err := r.client.Do(ctx, http.MethodPost, "/rest/api/3/workflowscheme/update", payload)
+	// The client does not follow Jira's redirect to the task. If it did, and
+	// the task read were rate limited, it would send the update again.
+	// WaitForTask reads the task instead.
+	resp, err := r.client.Do(ctx, http.MethodPost, "/rest/api/3/workflowscheme/update", payload, atlassian.NoRedirect())
 	if err != nil {
 		return err
 	}
@@ -273,6 +293,9 @@ func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, b
 		if err := json.Unmarshal(raw, &task); err != nil {
 			return fmt.Errorf("decoding Jira's answer %q: %w", string(raw), err)
 		}
+	}
+	if task.ID == "" && resp.StatusCode == http.StatusSeeOther {
+		task.ID = taskIDFromLocation(resp.Header.Get("Location"))
 	}
 	if task.ID == "" {
 		if resp.StatusCode == http.StatusSeeOther {
