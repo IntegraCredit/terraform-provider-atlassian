@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_workflow_scheme Resource"
 subcategory: ""
 description: |-
-    Manages a Jira Cloud workflow scheme.
+    Manages a Jira Cloud workflow scheme. A change to an existing scheme goes through Jira's workflow scheme update API, which applies it at once, even when projects use the scheme, with no draft. When a change takes a status away from an issue type, for example by giving the issue type a workflow without that status, Jira moves the issues in it as status_mappings says. The provider asks Jira which mappings the change needs, and fails before changing anything when one is missing.
 ---
 
 # atlassian_jira_workflow_scheme (Resource)
 
-Manages a Jira Cloud workflow scheme.
+Manages a Jira Cloud workflow scheme. A change to an existing scheme goes through Jira's workflow scheme update API, which applies it at once, even when projects use the scheme, with no draft. When a change takes a status away from an issue type, for example by giving the issue type a workflow without that status, Jira moves the issues in it as `status_mappings` says. The provider asks Jira which mappings the change needs, and fails before changing anything when one is missing.
 
 ## Example Usage
 
@@ -15,6 +15,24 @@ Manages a Jira Cloud workflow scheme.
 resource "atlassian_jira_workflow_scheme" "example" {
   name             = "Example Workflow Scheme"
   default_workflow = atlassian_jira_workflow.example.name
+}
+
+# A scheme that projects use. Bugs move to a workflow without "In Review", so
+# Jira needs to know where bugs in that status go. The provider asks Jira
+# which mappings the change needs and fails before changing anything when one
+# is missing.
+resource "atlassian_jira_workflow_scheme" "in_use" {
+  name             = "Software Workflow Scheme"
+  default_workflow = atlassian_jira_workflow.example.name
+  issue_type_mappings = {
+    (atlassian_jira_issue_type.bug.id) = atlassian_jira_workflow.bug.name
+  }
+
+  status_mappings = [{
+    issue_type_id = atlassian_jira_issue_type.bug.id
+    old_status_id = atlassian_jira_status.in_review.id
+    new_status_id = atlassian_jira_status.in_progress.id
+  }]
 }
 ```
 
@@ -30,7 +48,17 @@ resource "atlassian_jira_workflow_scheme" "example" {
 - `default_workflow` (String) The name of the default workflow for the scheme.
 - `description` (String) The description of the workflow scheme.
 - `issue_type_mappings` (Map of String) A map of issue type IDs to workflow names.
+- `status_mappings` (Attributes Set) Where the issues go when a change takes their status away from their issue type. Each entry moves the issues of one issue type from a status its old workflow has to one its new workflow has. Jira only needs them for a change that removes statuses an issue type's workflow had, and the provider sends only the mappings Jira asks for, with a warning about the others. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. Remove them once the change is applied: entries left in the configuration apply to any later change that needs a mapping for the same issue type and status, which then does not stop to ask for one. (see [below for nested schema](#nestedatt--status_mappings))
 
 ### Read-Only
 
 - `id` (String) The ID of the workflow scheme.
+
+<a id="nestedatt--status_mappings"></a>
+### Nested Schema for `status_mappings`
+
+Required:
+
+- `issue_type_id` (String) The ID of the issue type whose issues move.
+- `new_status_id` (String) The ID of the status in the issue type's new workflow that the issues move to.
+- `old_status_id` (String) The ID of the status the issues are in, which the issue type's new workflow does not have.
