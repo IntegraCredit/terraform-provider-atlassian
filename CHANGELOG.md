@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.2.0...v0.2.1) (2026-12-14)
+
+
+### Features
+
+* update workflow schemes in use, with status mappings ([b456f71](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/b456f71a9b2a04c33be363fd19ff0207aadac579))
+* update workflow schemes in use, with status mappings ([ddd041c](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/ddd041c9b1ed89bdd20e6a5ce688856ad0273bab))
+
+
+### Bug Fixes
+
+* accept an applied scheme update after a 409 and warn about unneeded mappings ([03ce47b](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/03ce47bb2eb2c62944a851810fb9c110b228ea50))
+
 ## [0.2.0](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.1.15...v0.2.0) (2026-12-14)
 
 
