@@ -121,6 +121,8 @@ func (p *AtlassianProvider) Resources(_ context.Context) []func() resource.Resou
 		jira.NewScreenSchemeResource,
 		jira.NewIssueTypeScreenSchemeResource,
 		jira.NewProjectIssueTypeScreenSchemeResource,
+		jira.NewFieldSchemeResource,
+		jira.NewProjectFieldSchemeResource,
 		confluence.NewSpaceResource,
 		confluence.NewSpacePermissionResource,
 	}
@@ -142,6 +144,7 @@ func (p *AtlassianProvider) DataSources(_ context.Context) []func() datasource.D
 		jira.NewScreenDataSource,
 		jira.NewScreenSchemeDataSource,
 		jira.NewIssueTypeScreenSchemeDataSource,
+		jira.NewFieldSchemeDataSource,
 		confluence.NewSpaceDataSource,
 	}
 }

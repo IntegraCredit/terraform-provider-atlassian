@@ -96,6 +96,8 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_screen_scheme` | Screen scheme |
 | `atlassian_jira_issue_type_screen_scheme` | Issue type screen scheme |
 | `atlassian_jira_project_issue_type_screen_scheme` | Project ↔ issue type screen scheme association |
+| `atlassian_jira_field_scheme` | Field scheme: the fields of a project's work items, per work type |
+| `atlassian_jira_project_field_scheme` | Project ↔ field scheme association |
 | `atlassian_confluence_space` | Confluence space |
 | `atlassian_confluence_space_permission` | Confluence space permission |
 
@@ -117,6 +119,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_screen` | Look up a screen by name |
 | `atlassian_jira_screen_scheme` | Look up a screen scheme by name |
 | `atlassian_jira_issue_type_screen_scheme` | Look up an issue type screen scheme by name |
+| `atlassian_jira_field_scheme` | Look up a field scheme by name, with its fields |
 | `atlassian_confluence_space` | Look up a Confluence space by key |
 
 ## Development
