@@ -453,6 +453,11 @@ func TestFieldSchemeBulk_reportsFailures(t *testing.T) {
 			`{"results":[{"projectId":5,"schemeId":1,"success":false,"error":"Field scheme #1 doesn't exist"}]}`,
 			"project 5: Field scheme #1 doesn't exist"},
 		{"plain error", http.StatusNotFound, `{"errorMessages":["The project was not found."]}`, "The project was not found."},
+		{"empty success", http.StatusOK, ``, ""},
+		{"truncated partial", http.StatusMultiStatus, `{"results":[{"projectId":5,"schemeId":1,"succ`, "decoding response (status 207)"},
+		{"truncated success", http.StatusOK, `{"results":[`, "decoding response (status 200)"},
+		{"partial without a failure", http.StatusMultiStatus,
+			`{"results":[{"projectId":5,"schemeId":1,"success":true}]}`, "listed no failed item"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

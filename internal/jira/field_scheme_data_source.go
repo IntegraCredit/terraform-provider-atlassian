@@ -159,6 +159,11 @@ func (d *fieldSchemeDataSource) Read(ctx context.Context, req datasource.ReadReq
 		resp.Diagnostics.AddError("Error reading the fields of the field scheme", err.Error())
 		return
 	}
+	if current == nil {
+		// Deleted between the search and this read.
+		resp.Diagnostics.AddError("Field scheme not found", fmt.Sprintf("No field scheme found with name %q", name))
+		return
+	}
 	fields, _ := schemeStateFields(nil, current, true)
 
 	config.ID = types.StringValue(found.ID.String())

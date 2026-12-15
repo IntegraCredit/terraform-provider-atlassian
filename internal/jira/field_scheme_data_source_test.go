@@ -1,6 +1,8 @@
 package jira_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"testing"
 
@@ -45,6 +47,36 @@ data "atlassian_jira_field_scheme" "t" {
 }
 `,
 				ExpectError: regexp.MustCompile(`No field scheme found with name "Looked"`),
+			},
+		},
+	})
+}
+
+// A scheme deleted between the search and the read of its fields is not found.
+func TestAccFieldSchemeDataSource_deletedDuringRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rest/api/3/config/fieldschemes" {
+			_, _ = w.Write([]byte(`{"startAt":0,"maxResults":100,"total":1,"isLast":true,` +
+				`"values":[{"id":101,"name":"Gone","isDefault":false}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errorMessages":["The field scheme was not found."]}`))
+	}))
+	t.Cleanup(srv.Close)
+	setMockAtlassianEnv(t, srv.URL)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: `
+data "atlassian_jira_field_scheme" "t" {
+  name = "Gone"
+}
+`,
+				ExpectError: regexp.MustCompile(`No field scheme found with name "Gone"`),
 			},
 		},
 	})

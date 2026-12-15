@@ -15,12 +15,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 )
 
@@ -140,13 +141,17 @@ func (r *fieldSchemeResource) Schema(_ context.Context, _ resource.SchemaRequest
 								"`work_type_overrides` for those work types.",
 							Optional: true,
 							Computed: true,
-							Default:  booldefault.StaticBool(false),
+							PlanModifiers: []planmodifier.Bool{
+								fieldDefaultBool{},
+							},
 						},
 						"description": schema.StringAttribute{
 							Description: "The description shown with the field. Defaults to none.",
 							Optional:    true,
 							Computed:    true,
-							Default:     stringdefault.StaticString(""),
+							PlanModifiers: []planmodifier.String{
+								fieldDefaultString{},
+							},
 						},
 						"renderer_type": schema.StringAttribute{
 							Description: "How a text field is shown: `jira-text-renderer` (plain text) or " +
@@ -198,6 +203,72 @@ func (r *fieldSchemeResource) Schema(_ context.Context, _ resource.SchemaRequest
 	}
 }
 
+// fieldDefaultBool and fieldDefaultString plan false and "" for a field setting
+// left out of the configuration. A schema Default would do the same, but the
+// framework also applies it inside a field whose whole object is unknown, such as
+// one taken from a module output, and Terraform then rejects the plan. These leave
+// the setting unknown until the object is known.
+type fieldDefaultBool struct{}
+
+func (m fieldDefaultBool) Description(_ context.Context) string {
+	return "Defaults to false when the field object is known."
+}
+
+func (m fieldDefaultBool) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m fieldDefaultBool) PlanModifyBool(ctx context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if req.ConfigValue.IsNull() && fieldObjectKnown(ctx, req.Config, req.Path) {
+		resp.PlanValue = types.BoolValue(false)
+	}
+}
+
+type fieldDefaultString struct{}
+
+func (m fieldDefaultString) Description(_ context.Context) string {
+	return "Defaults to an empty string when the field object is known."
+}
+
+func (m fieldDefaultString) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m fieldDefaultString) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.ConfigValue.IsNull() && fieldObjectKnown(ctx, req.Config, req.Path) {
+		resp.PlanValue = types.StringValue("")
+	}
+}
+
+// fieldObjectKnown reports whether the configuration knows the object that holds
+// the attribute at p.
+func fieldObjectKnown(ctx context.Context, config tfsdk.Config, p path.Path) bool {
+	var parent types.Object
+	if diags := config.GetAttribute(ctx, p.ParentPath(), &parent); diags.HasError() {
+		return false
+	}
+	return !parent.IsUnknown() && !parent.IsNull()
+}
+
+// knownObjects decodes the known objects of a map of objects, keyed as in the map.
+// It skips entries that are null or unknown.
+func knownObjects[T any](ctx context.Context, m types.Map, diags *diag.Diagnostics) map[string]T {
+	result := map[string]T{}
+	for key, v := range m.Elements() {
+		obj, ok := v.(types.Object)
+		if !ok || obj.IsNull() || obj.IsUnknown() {
+			continue
+		}
+		var model T
+		diags.Append(obj.As(ctx, &model, basetypes.ObjectAsOptions{})...)
+		if diags.HasError() {
+			return nil
+		}
+		result[key] = model
+	}
+	return result
+}
+
 // keepPriorRendererType plans the renderer type a field had before when the
 // configuration leaves it out. Unlike UseStateForUnknown, it leaves a field that is
 // new to the map unknown, because that field has no prior value to keep.
@@ -247,8 +318,9 @@ func (r *fieldSchemeResource) ValidateConfig(ctx context.Context, req resource.V
 		return
 	}
 
-	var fields map[string]fieldSchemeFieldModel
-	resp.Diagnostics.Append(config.Fields.ElementsAs(ctx, &fields, false)...)
+	// A known map can hold an unknown field or override, such as one taken from a
+	// module output. Check only the entries that are known.
+	fields := knownObjects[fieldSchemeFieldModel](ctx, config.Fields, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -258,8 +330,7 @@ func (r *fieldSchemeResource) ValidateConfig(ctx context.Context, req resource.V
 		if f.WorkTypeOverrides.IsNull() || f.WorkTypeOverrides.IsUnknown() {
 			continue
 		}
-		var overrides map[string]fieldSchemeOverrideModel
-		resp.Diagnostics.Append(f.WorkTypeOverrides.ElementsAs(ctx, &overrides, false)...)
+		overrides := knownObjects[fieldSchemeOverrideModel](ctx, f.WorkTypeOverrides, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}

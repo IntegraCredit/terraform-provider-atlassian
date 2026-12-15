@@ -364,6 +364,45 @@ resource "atlassian_jira_field_scheme" "t" {
 	})
 }
 
+// A field or an override known only at apply passes validation and applies.
+func TestAccFieldSchemeResource_valuesKnownAtApply(t *testing.T) {
+	fake := useFakeFieldSchemes(t)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             checkFakeSchemesGone(fake),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "terraform_data" "reporter" {
+  input = { required = true }
+}
+
+resource "terraform_data" "story" {
+  input = { description = "Story labels" }
+}
+
+resource "atlassian_jira_field_scheme" "t" {
+  name = "Known later"
+  fields = {
+    reporter = terraform_data.reporter.output
+    labels = {
+      available_on        = ["10001"]
+      work_type_overrides = { "10001" = terraform_data.story.output }
+    }
+  }
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(fieldSchemeAddr, "fields.reporter.required", "true"),
+					resource.TestCheckResourceAttr(fieldSchemeAddr, "fields.labels.work_type_overrides.10001.description", "Story labels"),
+					checkFakeFieldIDs(fake, "labels", "reporter"),
+				),
+			},
+		},
+	})
+}
+
 // A setting Jira locks fails the apply with Jira's message.
 func TestAccFieldSchemeResource_lockedSetting(t *testing.T) {
 	fake := useFakeFieldSchemes(t)

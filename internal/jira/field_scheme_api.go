@@ -1,6 +1,7 @@
 package jira
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -580,6 +581,9 @@ func (a fieldSchemeAPI) applyFields(ctx context.Context, schemeID string, desire
 		if current, err = a.fields(ctx, schemeID); err != nil {
 			return fmt.Errorf("reading the field scheme's fields: %w", err)
 		}
+		if current == nil {
+			return fmt.Errorf("field scheme %s not found", schemeID)
+		}
 	}
 
 	updates, removals, err := planParameters(schemeID, desired, current)
@@ -738,13 +742,23 @@ func fieldSchemeBulk(ctx context.Context, client *atlassian.Client, method, path
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("%s %s: reading response (status %d): %w", method, path, resp.StatusCode, err)
+	}
 
 	var parsed struct {
 		Results       []fieldSchemeBulkResult `json:"results"`
 		ErrorMessages []string                `json:"errorMessages"`
 	}
-	_ = json.Unmarshal(respBody, &parsed)
+	success := resp.StatusCode >= 200 && resp.StatusCode < 300
+	// A success may come without a body (204). Any body it has must be read, so
+	// that a failure listed in it is never missed.
+	if len(bytes.TrimSpace(respBody)) > 0 {
+		if err := json.Unmarshal(respBody, &parsed); err != nil && success {
+			return fmt.Errorf("%s %s: decoding response (status %d): %w", method, path, resp.StatusCode, err)
+		}
+	}
 
 	var failures []string
 	for _, r := range parsed.Results {
@@ -755,8 +769,14 @@ func fieldSchemeBulk(ctx context.Context, client *atlassian.Client, method, path
 	if len(failures) > 0 {
 		return fmt.Errorf("%s %s: %s", method, path, strings.Join(failures, "; "))
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !success {
 		return fmt.Errorf("%s %s: unexpected status %d: %s", method, path, resp.StatusCode, string(respBody))
+	}
+	// 207 means some items failed. Without a failed result to report, the outcome
+	// is unknown, so it is not taken as a success.
+	if resp.StatusCode == http.StatusMultiStatus {
+		return fmt.Errorf("%s %s: Jira reported a partial failure but listed no failed item: %s",
+			method, path, string(respBody))
 	}
 	return nil
 }
