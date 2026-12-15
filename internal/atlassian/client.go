@@ -23,6 +23,14 @@ const (
 	maxRetryAfterSeconds = 60
 )
 
+// lockConflictMessage is the error message of Jira's 409 for a configuration
+// change that could not get its lock, because another change held it.
+const lockConflictMessage = "Failed to acquire lock"
+
+// backoff returns how long Do waits before it sends a request again after a
+// server error or a lock conflict. Tests replace it so they do not wait.
+var backoff = exponentialBackoff
+
 // Client is the Atlassian Cloud API client.
 type Client struct {
 	baseURL    string
@@ -174,13 +182,43 @@ func idempotentMethod(method string) bool {
 	return false
 }
 
+// lockConflict reports whether resp is Jira's 409 "Failed to acquire lock".
+// It reads the body of a 409 and puts a copy back, so the caller can still
+// read Jira's message.
+func lockConflict(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusConflict {
+		return false
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+
+	var jiraError struct {
+		ErrorMessages []string `json:"errorMessages"`
+	}
+	if err := json.Unmarshal(raw, &jiraError); err != nil {
+		return false
+	}
+	for _, message := range jiraError.ErrorMessages {
+		if strings.Contains(message, lockConflictMessage) {
+			return true
+		}
+	}
+	return false
+}
+
 // Do executes an HTTP request. It retries a rate-limited request (429)
 // whatever its method, because the server did not process it. It retries a
 // server error (5xx) only for an idempotent request: the server may have
 // applied a POST or PATCH before it failed, and sending it again could, for
 // example, create something twice. For any other request, Do returns the
-// server error's response. The body parameter uses bytes.NewReader so it
-// can be replayed on retries.
+// server error's response. It retries Jira's 409 "Failed to acquire lock"
+// whatever its method, because Jira applied nothing; after the last retry it
+// returns that 409's response. Any other 409 is returned at once. The body
+// parameter uses bytes.NewReader so it can be replayed on retries.
 func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts ...RequestOption) (*http.Response, error) {
 	var options requestOptions
 	for _, opt := range opts {
@@ -234,8 +272,17 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 			if attempt == maxRetries {
 				return nil, fmt.Errorf("server error (HTTP %d) after %d retries", resp.StatusCode, maxRetries)
 			}
-			delay := exponentialBackoff(attempt)
+			delay := backoff(attempt)
 			if err := sleepWithContext(ctx, delay); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		// Lock conflict — retry any request with exponential backoff
+		if lockConflict(resp) && attempt < maxRetries {
+			_ = resp.Body.Close()
+			if err := sleepWithContext(ctx, backoff(attempt)); err != nil {
 				return nil, err
 			}
 			continue
