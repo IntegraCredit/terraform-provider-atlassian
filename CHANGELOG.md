@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.2.1...v0.2.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* retry Jira's 409 "Failed to acquire lock" for any method ([dd0032c](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/dd0032c2f028d085d6f3d099ed28ab72dc6990c8))
+* retry Jira's 409 "Failed to acquire lock" for any method ([fb8d36d](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/fb8d36da006ce66e0fcd91ac26866ffb1f7ce35d))
+
 ## [0.2.1](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.2.0...v0.2.1) (2026-12-14)
 
 
