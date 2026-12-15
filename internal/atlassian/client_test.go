@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -589,5 +590,130 @@ func TestNoRedirect(t *testing.T) {
 	}
 	if got := taskReads.Load(); got != 1 {
 		t.Errorf("task reads = %d, want 1", got)
+	}
+}
+
+// noBackoff makes Do send its retries at once and records the attempt number
+// of each wait. It replaces a package variable, so a test that uses it must
+// not run in parallel.
+func noBackoff(t *testing.T) *[]int {
+	t.Helper()
+	var waits []int
+	saved := backoff
+	backoff = func(attempt int) time.Duration {
+		waits = append(waits, attempt)
+		return 0
+	}
+	t.Cleanup(func() { backoff = saved })
+	return &waits
+}
+
+const lockConflictBody = `{"errorMessages":["Failed to acquire lock"],"errors":{}}`
+
+// conflictServer answers 409 with conflictBody to the first conflicts
+// requests and 200 to the rest. It checks that every request carries
+// wantBody, and counts the requests.
+func conflictServer(t *testing.T, conflictBody string, conflicts int32, wantBody string) (*Client, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != wantBody {
+			t.Errorf("request body = %q, want %q", body, wantBody)
+		}
+		if requests.Add(1) <= conflicts {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			w.Write([]byte(conflictBody)) //nolint:errcheck
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok": true}`)) //nolint:errcheck
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	return client, &requests
+}
+
+// TestLockConflictRetry retries Jira's 409 "Failed to acquire lock" whatever
+// the method, a POST or PATCH included, and returns the response of the retry.
+func TestLockConflictRetry(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			waits := noBackoff(t)
+			client, requests := conflictServer(t, lockConflictBody, 1, `{"name":"x"}`)
+
+			resp, err := client.Do(context.Background(), method, "/statuses", []byte(`{"name":"x"}`))
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status = %d, want 200", resp.StatusCode)
+			}
+			if got := requests.Load(); got != 2 {
+				t.Errorf("requests = %d, want 2", got)
+			}
+			if !slices.Equal(*waits, []int{0}) {
+				t.Errorf("backoff attempts = %v, want [0]", *waits)
+			}
+		})
+	}
+}
+
+// TestOtherConflictNotRetried returns any other 409 at once, with Jira's
+// answer in the error.
+func TestOtherConflictNotRetried(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "other message", body: `{"errorMessages":["The workflow scheme has changed."],"errors":{}}`},
+		{name: "empty body", body: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waits := noBackoff(t)
+			client, requests := conflictServer(t, tt.body, 1, `{"name":"x"}`)
+
+			err := client.Post(context.Background(), "/update", map[string]string{"name": "x"}, nil)
+			if err == nil || !strings.Contains(err.Error(), "POST /update: unexpected status 409: "+tt.body) {
+				t.Errorf("error = %v, want the 409 with Jira's answer %q", err, tt.body)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("requests = %d, want 1", got)
+			}
+			if len(*waits) != 0 {
+				t.Errorf("backoff attempts = %v, want none", *waits)
+			}
+		})
+	}
+}
+
+// TestLockConflictRetriesRunOut stops after maxRetries retries of a lock
+// conflict that does not clear, and fails with Jira's answer.
+func TestLockConflictRetriesRunOut(t *testing.T) {
+	waits := noBackoff(t)
+	client, requests := conflictServer(t, lockConflictBody, maxRetries+1, `{"name":"x"}`)
+
+	err := client.Post(context.Background(), "/statuses", map[string]string{"name": "x"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "POST /statuses: unexpected status 409: "+lockConflictBody) {
+		t.Errorf("error = %v, want the 409 with Jira's answer", err)
+	}
+	if got := requests.Load(); got != maxRetries+1 {
+		t.Errorf("requests = %d, want %d", got, maxRetries+1)
+	}
+	want := make([]int, maxRetries)
+	for i := range want {
+		want[i] = i
+	}
+	if !slices.Equal(*waits, want) {
+		t.Errorf("backoff attempts = %v, want %v", *waits, want)
 	}
 }
