@@ -39,6 +39,10 @@ type FakeFieldSchemes struct {
 	projects  map[string]string
 	nextID    int
 	writes    []string
+
+	// failReadsAfterParams makes field reads fail once a settings write is served.
+	failReadsAfterParams bool
+	failFieldReads       bool
 }
 
 // FakeFieldDef is a field of the fake site.
@@ -266,6 +270,15 @@ func (f *FakeFieldSchemes) Writes() []string {
 	return slices.Clone(f.writes)
 }
 
+// FailFieldReadsAfterParameterWrite makes every read of a scheme's fields fail
+// with 400 once a request that changes field settings has been served, as if
+// Jira failed right after the apply wrote.
+func (f *FakeFieldSchemes) FailFieldReadsAfterParameterWrite() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failReadsAfterParams = true
+}
+
 // ResetWrites forgets the writes served so far.
 func (f *FakeFieldSchemes) ResetWrites() {
 	f.mu.Lock()
@@ -321,6 +334,7 @@ func (f *FakeFieldSchemes) serve(w http.ResponseWriter, r *http.Request) {
 		f.removeFields(w, body)
 	case p == "/fields/parameters" && r.Method == http.MethodPut:
 		f.updateParameters(w, body)
+		f.failFieldReads = f.failReadsAfterParams
 	case p == "/fields/parameters" && r.Method == http.MethodDelete:
 		f.removeParameters(w, body)
 	case p == "/projects" && r.Method == http.MethodGet:
@@ -333,6 +347,8 @@ func (f *FakeFieldSchemes) serve(w http.ResponseWriter, r *http.Request) {
 		f.updateScheme(w, parts[0], body)
 	case len(parts) == 1 && r.Method == http.MethodDelete:
 		f.deleteScheme(w, parts[0])
+	case len(parts) == 2 && parts[1] == "fields" && r.Method == http.MethodGet && f.failFieldReads:
+		fakeSchemeJSON(w, http.StatusBadRequest, map[string]any{"errorMessages": []string{"Field read failed"}})
 	case len(parts) == 2 && parts[1] == "fields" && r.Method == http.MethodGet:
 		f.listFields(w, r, parts[0])
 	default:

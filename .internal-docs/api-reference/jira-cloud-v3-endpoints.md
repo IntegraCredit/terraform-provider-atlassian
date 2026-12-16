@@ -156,7 +156,7 @@ Holder types: `group`, `projectRole`, `user`, `applicationRole`, `reporter`, `pr
 | PUT/DELETE | `/config/fieldschemes/fields/parameters` | Set or remove field and per-work-type parameters (bulk) |
 | GET/PUT | `/config/fieldschemes/projects` | Read or assign a project's scheme |
 
-**NOTE:** Bulk calls answer 200/204, 207 (partial) or 400 (all failed), with a `success` flag per item. A new scheme starts with the site's locked fields. A field without `REMOVE` in `allowedOperations` cannot be removed or limited to work types, and a setting without its `CHANGE_*` operation cannot be sent, even unchanged. There is no unassign: a project always has a scheme, so reverting means assigning the default (`isDefault`) one.
+**NOTE:** Bulk calls answer 200/204, 207 (partial) or 400 (all failed), with a `success` flag per item. A new scheme starts with fields Jira picks: the site's locked fields and some removable ones (on a new site, 71 fields: 44 locked, 26 removable such as `reporter`, `labels` and `description`, and 1 hidden). A field without `REMOVE` in `allowedOperations` cannot be removed or limited to work types, and a setting without its `CHANGE_*` operation cannot be sent, even unchanged. There is no unassign: a project always has a scheme, so reverting means assigning the default (`isDefault`) one.
 
 ## Notification Schemes
 | Method | Path | Description |

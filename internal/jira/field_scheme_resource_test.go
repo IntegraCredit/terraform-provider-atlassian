@@ -257,6 +257,73 @@ resource "atlassian_jira_field_scheme" "t" {
 	})
 }
 
+// After an import, a configuration without the fields Jira keeps in every scheme
+// drops them from the state and changes nothing in Jira. A kept field that leaves
+// the configuration stays in Jira with its last settings.
+func TestAccFieldSchemeResource_keptFieldsLeaveState(t *testing.T) {
+	fake := useFakeFieldSchemes(t)
+	id := fake.CreateScheme("Kept fields")
+
+	fieldsConfig := func(extra string) string {
+		return fmt.Sprintf(`
+import {
+  to = atlassian_jira_field_scheme.t
+  id = %q
+}
+
+resource "atlassian_jira_field_scheme" "t" {
+  name = "Kept fields"
+  fields = {
+    reporter    = { required = true }
+    labels      = {}
+    description = {}
+    environment = { description = "For example operating system." }
+    %s
+  }
+}
+`, id, extra)
+	}
+	checkNoWrites := func(_ *terraform.State) error {
+		if w := fake.Writes(); len(w) > 0 {
+			return fmt.Errorf("writes to Jira = %v, want none", w)
+		}
+		return nil
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             checkFakeSchemesGone(fake),
+		Steps: []resource.TestStep{
+			{
+				Config: fieldsConfig(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(fieldSchemeAddr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(fieldSchemeAddr, "fields.%", "4"),
+					checkNoWrites,
+					checkFakeFieldIDs(fake, "description", "environment", "labels", "reporter"),
+				),
+			},
+			{
+				Config: fieldsConfig(`summary = { required = true, description = "Short title" }`),
+				Check: checkFakeField(fake, "summary", `{"fieldId":"summary","parameters":{"description":"Short title",`+
+					`"isRequired":true,"rendererType":"jira-text-renderer"}}`),
+			},
+			{
+				Config: fieldsConfig(""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(fieldSchemeAddr, "fields.%", "4"),
+					checkFakeField(fake, "summary", `{"fieldId":"summary","parameters":{"description":"Short title",`+
+						`"isRequired":true,"rendererType":"jira-text-renderer"}}`),
+				),
+			},
+		},
+	})
+}
+
 // Changes made in Jira show as an update that puts the scheme back. Fields Jira
 // keeps in every scheme are left alone when the configuration does not list them.
 func TestAccFieldSchemeResource_drift(t *testing.T) {
@@ -398,6 +465,32 @@ resource "atlassian_jira_field_scheme" "t" {
 					resource.TestCheckResourceAttr(fieldSchemeAddr, "fields.labels.work_type_overrides.10001.description", "Story labels"),
 					checkFakeFieldIDs(fake, "labels", "reporter"),
 				),
+			},
+		},
+	})
+}
+
+// When the read after an apply fails, the apply reports Jira's error and the state
+// still records the scheme, so destroy finds it.
+func TestAccFieldSchemeResource_readFailsAfterApply(t *testing.T) {
+	fake := useFakeFieldSchemes(t)
+	fake.FailFieldReadsAfterParameterWrite()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             checkFakeSchemesGone(fake),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "atlassian_jira_field_scheme" "t" {
+  name = "Read fails"
+  fields = {
+    reporter = { required = true }
+    duedate  = { required = true }
+  }
+}
+`,
+				ExpectError: regexp.MustCompile(`Field read failed`),
 			},
 		},
 	})

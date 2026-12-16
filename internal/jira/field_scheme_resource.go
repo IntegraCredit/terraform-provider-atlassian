@@ -88,11 +88,16 @@ func (r *fieldSchemeResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"each field is available on, and whether it is required. Field schemes replace field configurations " +
 			"and field configuration schemes, and Jira marks their REST API as experimental. `fields` lists every " +
 			"field of the scheme: applying the resource removes any other field, except the fields Jira keeps in " +
-			"every field scheme (such as Summary, Issue Type and fields that apps manage). Jira adds those to a new " +
-			"scheme itself and does not let them be removed or limited to some work types. List one of them only " +
-			"to manage the settings Jira lets you change. An imported scheme lists all of its fields, those included, " +
-			"so that the configuration can match it exactly. Assign the scheme to a project with " +
-			"`atlassian_jira_project_field_scheme`. Jira refuses to delete a scheme that a project uses.",
+			"every field scheme (such as Summary, Issue Type and fields that apps manage). Jira does not let those " +
+			"be removed or limited to some work types. List one of them only to manage the settings Jira lets you " +
+			"change. When one leaves `fields`, it stays in the scheme with its last settings, so to change them " +
+			"back, set them in `fields` and apply before removing the entry. Jira fills a new scheme with fields " +
+			"it picks: the ones it keeps in every scheme and some it lets you remove, such as Reporter, Labels and " +
+			"Description. Creating the resource removes the removable ones that `fields` does not list, and the " +
+			"create plan does not show those removals. An import reads every field, the ones Jira keeps included. " +
+			"A configuration that lists them all plans no change after the import. One that leaves them out shows " +
+			"them leaving `fields` in the first plan, and that apply changes nothing in Jira. Assign the scheme to " +
+			"a project with `atlassian_jira_project_field_scheme`. Jira refuses to delete a scheme that a project uses.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The ID of the field scheme.",
@@ -439,6 +444,9 @@ func (r *fieldSchemeResource) applyAndRead(ctx context.Context, model *fieldSche
 			err = fmt.Errorf("field scheme %s not found", schemeID)
 		}
 		diags.AddError("Error reading the fields of the field scheme", err.Error())
+		// Record the plan, without the renderer types only Jira could fill in, so
+		// that the state holds no unknown value. The next read corrects the rest.
+		model.Fields = schemeFieldsToModel(desired, diags)
 		return
 	}
 
@@ -646,11 +654,18 @@ func schemeFieldsToModel(fields map[string]schemeField, diags *diag.Diagnostics)
 			overrides = m
 		}
 
+		// A renderer type the plan left to Jira and that was never read back stays
+		// null; the next read fills it in.
+		renderer := types.StringValue(f.Values.RendererType)
+		if f.RendererUnknown {
+			renderer = types.StringNull()
+		}
+
 		obj, d := types.ObjectValue(fieldSchemeFieldAttrTypes, map[string]attr.Value{
 			"available_on":        availableOn,
 			"required":            types.BoolValue(f.Values.Required),
 			"description":         types.StringValue(f.Values.Description),
-			"renderer_type":       types.StringValue(f.Values.RendererType),
+			"renderer_type":       renderer,
 			"work_type_overrides": overrides,
 		})
 		diags.Append(d...)
