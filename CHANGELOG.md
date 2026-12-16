@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.3](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.2.2...v0.2.3) (2026-12-16)
+
+
+### Features
+
+* add field scheme resources and data source ([6cc15b7](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/6cc15b7c6a69307fddfe7a73650f6bc69d88012a))
+* add field scheme resources and data source ([5002a15](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/5002a1533de8712c8649cede155bbacb45c1010d))
+
+
+### Bug Fixes
+
+* clarify kept field behavior and save no unknowns after a failed read ([af28199](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/af28199fe6953189874ce7498346f058a694fc09))
+* handle bad bulk responses and values known only at apply ([fc3650a](https://github.com/IntegraCredit/terraform-provider-atlassian/commit/fc3650a7ca021088d692965e9ca12b6cbb29891a))
+
 ## [0.2.2](https://github.com/IntegraCredit/terraform-provider-atlassian/compare/v0.2.1...v0.2.2) (2026-12-15)
 
 
