@@ -27,7 +27,7 @@ jobs:
             pattern: "^TestIntegration(Group|IssueType[^S]|CustomField|Screen[^S])"
           - name: Jira Schemes
             package: ./internal/jira/...
-            pattern: "^TestIntegration(ScreenScheme|IssueTypeScheme|IssueTypeScreenScheme|PermissionScheme|Status)"
+            pattern: "^TestIntegration(ScreenScheme|IssueTypeScheme|IssueTypeScreenScheme|PermissionScheme|FieldScheme|Status)"
           - name: Jira Projects
             package: ./internal/jira/...
             pattern: "^TestIntegration(Project|DataSource|_preflight)"

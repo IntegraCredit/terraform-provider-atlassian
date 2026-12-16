@@ -74,12 +74,14 @@ atlassian_jira_project                   (swept last — the project root)
 
 Full dependency order (outermost → innermost):
 
-1. Project associations: `project_permission_scheme`, `project_issue_type_scheme`, `project_workflow_scheme`, `project_issue_type_screen_scheme`
+1. Project associations: `project_permission_scheme`, `project_issue_type_scheme`, `project_workflow_scheme`, `project_issue_type_screen_scheme`, `project_field_scheme`
 2. Sub-scheme resources: `permission_scheme_grant`, `project_role_actor`
-3. Schemes: `permission_scheme`, `issue_type_scheme`, `workflow_scheme`, `issue_type_screen_scheme`, `screen_scheme`
+3. Schemes: `permission_scheme`, `issue_type_scheme`, `workflow_scheme`, `issue_type_screen_scheme`, `screen_scheme`, `field_scheme`
 4. Screen hierarchy: `screen_tab_field`, `screen_tab_fields` → `screen_tab` → `screen`
 5. Building blocks: `workflow`, `status`, `issue_type`, `custom_field`
 6. Fundamentals: `project_role`, `project`, `group`
+
+The `atlassian_jira_field_scheme` sweeper depends on `atlassian_jira_project` for the same reason: Jira answers 409 when deleting a field scheme a project uses.
 
 Adding `atlassian_jira_project` to the `atlassian_jira_permission_scheme` sweeper's `Dependencies` list is required to prevent "scheme is in use" 400 errors during cleanup.
 
@@ -155,6 +157,10 @@ Integration tests: create the parent resource first (never rely on built-in defa
 
 **issue_type_screen_scheme_data_source**
 - API: `GET /rest/api/3/issuetypescreenscheme` (paginated via GetAllPages)
+
+**field_scheme_data_source**
+- API: `GET /rest/api/3/config/fieldschemes?query={name}` (paginated, substring match; exact name picked) + `GET /rest/api/3/config/fieldschemes/{id}/fields`
+- Mock: `FakeFieldSchemes` in `field_scheme_fake_test.go` serves every field scheme endpoint, including locked and hidden fields
 
 **screen_data_source**
 - API: `GET /rest/api/3/screens?maxResults=100&startAt={n}` (manual pagination)
