@@ -145,12 +145,13 @@ func readWorkflowState(t *testing.T, r *workflowResource, id string, statuses []
 	}
 	prior := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(tfType, nil)}
 	if diags := prior.Set(ctx, &workflowResourceModel{
-		ID:          types.StringValue(id),
-		Name:        types.StringValue(fixtureWorkflowName),
-		Description: types.StringValue(""),
-		Statuses:    statusList,
-		Transitions: types.MapNull(workflowTransitionObjectType()),
-		Version:     types.ObjectNull(workflowVersionAttrTypes),
+		ID:             types.StringValue(id),
+		Name:           types.StringValue(fixtureWorkflowName),
+		Description:    types.StringValue(""),
+		Statuses:       statusList,
+		Transitions:    types.MapNull(workflowTransitionObjectType()),
+		StatusMappings: types.SetNull(workflowStatusMappingObjectType()),
+		Version:        types.ObjectNull(workflowVersionAttrTypes),
 	}); diags.HasError() {
 		t.Fatalf("building prior state: %v", diags)
 	}

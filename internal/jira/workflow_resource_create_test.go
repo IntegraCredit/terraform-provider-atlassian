@@ -200,12 +200,13 @@ func createWorkflowWithTransitions(t *testing.T, r *workflowResource, name, desc
 
 	plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(tfType, nil)}
 	diags = plan.Set(ctx, &workflowResourceModel{
-		ID:          types.StringUnknown(),
-		Name:        types.StringValue(name),
-		Description: types.StringValue(description),
-		Statuses:    statuses,
-		Transitions: transitions,
-		Version:     types.ObjectUnknown(workflowVersionAttrTypes),
+		ID:             types.StringUnknown(),
+		Name:           types.StringValue(name),
+		Description:    types.StringValue(description),
+		Statuses:       statuses,
+		Transitions:    transitions,
+		StatusMappings: types.SetNull(workflowStatusMappingObjectType()),
+		Version:        types.ObjectUnknown(workflowVersionAttrTypes),
 	})
 	if diags.HasError() {
 		t.Fatalf("building plan: %v", diags)

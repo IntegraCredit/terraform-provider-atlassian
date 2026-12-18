@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_workflow Resource"
 subcategory: ""
 description: |-
-    Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition events and the IDs of rules that stay. A transition's screen is managed through its screen_id. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new name, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its transitions, which keep their configured IDs, once Jira has validated it. Without transitions, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
+    Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition events and the IDs of rules that stay. A transition's screen is managed through its screen_id. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Removing a status from a workflow that projects use moves the issues in it as status_mappings says. A new name is refused before Jira changes anything, because Jira's API cannot rename a workflow. A new workflow is created in one request with its statuses and its transitions, which keep their configured IDs, once Jira has validated it. Without transitions, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
 ---
 
 # atlassian_jira_workflow (Resource)
 
-Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition events and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Two changes are refused before Jira changes anything: a new `name`, because Jira's API cannot rename a workflow, and removing a status from a workflow that projects use, because Jira then needs status mappings, which this version does not send. A new workflow is created in one request with its statuses and its `transitions`, which keep their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
+Manages a Jira Cloud workflow: its name, description, statuses and transitions. A change to an existing workflow is an in-place update, never a replacement. The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what it does not manage as Jira holds it: the diagram layout, status properties, transition events and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. Jira applies the update to the live workflow, even when projects use it, with no draft workflow scheme. Removing a status from a workflow that projects use moves the issues in it as `status_mappings` says. A new `name` is refused before Jira changes anything, because Jira's API cannot rename a workflow. A new workflow is created in one request with its statuses and its `transitions`, which keep their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets only an initial transition into the first status, and Jira warns that the other statuses cannot be reached. The provider sends no diagram layout, so a new workflow's statuses have none until they are arranged in Jira's workflow editor.
 
 ## Example Usage
 
@@ -79,6 +79,14 @@ resource "atlassian_jira_workflow" "development" {
   name     = "Development Workflow"
   statuses = ["10000", "3", "10001"]
 
+  # This change removes status "10002" from the workflow, which projects use,
+  # so the issues in it move to "3". Each removed status needs an entry, even
+  # one no issue is in. Remove status_mappings once the change is applied.
+  status_mappings = [{
+    old_status_id = "10002"
+    new_status_id = "3"
+  }]
+
   transitions = {
     "1" = {
       name = "Create"
@@ -138,17 +146,27 @@ resource "atlassian_jira_workflow" "development" {
 ### Required
 
 - `name` (String) The name of the workflow. Jira's API cannot rename a workflow, so a plan that changes it fails; rename the workflow in Jira, then change this to match.
-- `statuses` (List of String) The IDs of the statuses the workflow uses. When `transitions` is left out, a new workflow's initial transition goes to the first. When the workflow is read, the order in state is kept if Jira holds the same statuses; an import takes Jira's order. A status can be added to a workflow in use; removing one from a workflow that projects use fails before Jira changes anything.
+- `statuses` (List of String) The IDs of the statuses the workflow uses. When `transitions` is left out, a new workflow's initial transition goes to the first. When the workflow is read, the order in state is kept if Jira holds the same statuses; an import takes Jira's order. A status can be added to a workflow in use. Removing one from a workflow that projects use needs a `status_mappings` entry for it.
 
 ### Optional
 
 - `description` (String) The description of the workflow.
+- `status_mappings` (Attributes Set) Where the issues go when an update removes their status from a workflow that projects use. Each entry moves the issues in one removed status to a status the workflow keeps, in every project and issue type that uses the workflow. Each removed status needs an entry, even one no issue is in, and the update fails before Jira changes anything when one is missing. The provider sends only the entries Jira needs, with a warning about the others. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. Remove them once the change is applied: entries left in the configuration apply to any later change that removes the same status, which then does not stop to ask for one. (see [below for nested schema](#nestedatt--status_mappings))
 - `transitions` (Attributes Map) The workflow's transitions, keyed by transition ID. Leave it out to ignore the transitions; they are still read into state, and an update keeps them as Jira holds them. A new workflow left without them gets only an initial transition, ID `1`, into the first status. When set, it is the whole list: a new workflow is created with exactly these transitions and IDs, and on an update a transition left out is removed. Keep the IDs of existing transitions; a new transition needs a new numeric ID, such as the highest ID plus 10. (see [below for nested schema](#nestedatt--transitions))
 
 ### Read-Only
 
 - `id` (String) The entity ID (UUID) of the workflow.
 - `version` (Attributes) The workflow's current version. Jira needs it to update the workflow. (see [below for nested schema](#nestedatt--version))
+
+<a id="nestedatt--status_mappings"></a>
+### Nested Schema for `status_mappings`
+
+Required:
+
+- `new_status_id` (String) The ID of the status the issues move to. It must be one of `statuses`.
+- `old_status_id` (String) The ID of the status the update removes.
+
 
 <a id="nestedatt--transitions"></a>
 ### Nested Schema for `transitions`

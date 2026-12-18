@@ -65,6 +65,14 @@ resource "atlassian_jira_workflow" "development" {
   name     = "Development Workflow"
   statuses = ["10000", "3", "10001"]
 
+  # This change removes status "10002" from the workflow, which projects use,
+  # so the issues in it move to "3". Each removed status needs an entry, even
+  # one no issue is in. Remove status_mappings once the change is applied.
+  status_mappings = [{
+    old_status_id = "10002"
+    new_status_id = "3"
+  }]
+
   transitions = {
     "1" = {
       name = "Create"

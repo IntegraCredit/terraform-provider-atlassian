@@ -3,10 +3,12 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +37,78 @@ type workflowUpdateMock struct {
 	requests         []string
 	validations      []json.RawMessage
 	updates          []json.RawMessage
+	// projectUsages are the projects that use the workflow, each with the
+	// issue types that use it. While there are any, an update that removes a
+	// status needs status mappings, as in Jira.
+	projectUsages map[string][]string
+}
+
+// statusMappingError is the error Jira's validation gives for an update that
+// removes a status from a workflow in use and sends no status mappings.
+var statusMappingError = map[string]interface{}{
+	"type": "STATUS_MAPPING", "code": "INCORRECT_PROJECT_IDS_IN_STATUS_MAPPING", "level": "ERROR",
+	"message": "We couldn't complete the migration because some projects are missing from the status mappings. We expected project IDs 10124, but received .",
+}
+
+// needsStatusMappings reports whether Jira would ask for status mappings for
+// the update: it removes a status from the workflow while projects use it,
+// and sends no mappings.
+func (m *workflowUpdateMock) needsStatusMappings(update json.RawMessage) bool {
+	if len(m.projectUsages) == 0 {
+		return false
+	}
+	var body struct {
+		Workflows []struct {
+			Statuses []struct {
+				StatusReference string `json:"statusReference"`
+			} `json:"statuses"`
+			StatusMappings []json.RawMessage `json:"statusMappings"`
+		} `json:"workflows"`
+	}
+	var live workflowReadResponse
+	if json.Unmarshal(update, &body) != nil || json.Unmarshal(m.doc, &live) != nil || len(body.Workflows) == 0 {
+		m.t.Errorf("cannot decode the update or the workflow")
+		return false
+	}
+	if len(body.Workflows[0].StatusMappings) > 0 {
+		return false
+	}
+	kept := map[string]bool{}
+	for _, s := range body.Workflows[0].Statuses {
+		kept[s.StatusReference] = true
+	}
+	for _, s := range live.Workflows[0].Statuses {
+		if !kept[s.StatusReference] {
+			return true
+		}
+	}
+	return false
+}
+
+// serveUsagePage answers a workflow usage request with the page of ids its
+// nextPageToken names, perPage at a time, nested under key.
+func (m *workflowUpdateMock) serveUsagePage(w http.ResponseWriter, r *http.Request, key string, ids []string, perPage int) {
+	if got := r.URL.Query().Get("maxResults"); got != "200" {
+		m.t.Errorf("%s: maxResults = %q, want 200", r.URL.Path, got)
+	}
+	start := 0
+	if token := r.URL.Query().Get("nextPageToken"); token != "" {
+		var err error
+		if start, err = strconv.Atoi(token); err != nil {
+			http.Error(w, "bad token", http.StatusBadRequest)
+			return
+		}
+	}
+	end := min(start+perPage, len(ids))
+	values := []map[string]string{}
+	for _, id := range ids[start:end] {
+		values = append(values, map[string]string{"id": id})
+	}
+	page := map[string]interface{}{"values": values}
+	if end < len(ids) {
+		page["nextPageToken"] = strconv.Itoa(end)
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{key: page}) //nolint:errcheck
 }
 
 // updateStatuses are the statuses GET /rest/api/3/statuses knows: the
@@ -126,9 +200,9 @@ func (m *workflowUpdateMock) client() *atlassian.Client {
 				m.t.Errorf("validation levels = %v", body.ValidationOptions.Levels)
 			}
 			m.validations = append(m.validations, body.Payload)
-			errs := m.validationErrors
-			if errs == nil {
-				errs = []map[string]interface{}{}
+			errs := append([]map[string]interface{}{}, m.validationErrors...)
+			if m.needsStatusMappings(body.Payload) {
+				errs = append(errs, statusMappingError)
 			}
 			json.NewEncoder(w).Encode(map[string]interface{}{"errors": errs}) //nolint:errcheck
 
@@ -139,6 +213,10 @@ func (m *workflowUpdateMock) client() *atlassian.Client {
 				return
 			}
 			m.updates = append(m.updates, body)
+			if m.needsStatusMappings(body) {
+				http.Error(w, `{"errorMessages":["Status mappings are missing"]}`, http.StatusBadRequest)
+				return
+			}
 			doc, err := ApplyWorkflowUpdate(m.doc, body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -150,6 +228,19 @@ func (m *workflowUpdateMock) client() *atlassian.Client {
 				taskID = m.taskID
 			}
 			json.NewEncoder(w).Encode(map[string]interface{}{"taskId": taskID}) //nolint:errcheck
+
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/workflow/"+fixtureWorkflowID+"/projectUsages":
+			projects := slices.Sorted(maps.Keys(m.projectUsages))
+			m.serveUsagePage(w, r, "projects", projects, 1)
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/api/3/workflow/"+fixtureWorkflowID+"/project/") &&
+			strings.HasSuffix(r.URL.Path, "/issueTypeUsages"):
+			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/api/3/workflow/"+fixtureWorkflowID+"/project/"), "/issueTypeUsages")
+			issueTypes, ok := m.projectUsages[project]
+			if !ok {
+				m.t.Errorf("issue type usages asked for project %s, which does not use the workflow", project)
+			}
+			m.serveUsagePage(w, r, "issueTypes", issueTypes, 200)
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/task/"+m.taskID && m.taskID != "":
 			json.NewEncoder(w).Encode(map[string]string{"status": "COMPLETE"}) //nolint:errcheck
@@ -447,42 +538,6 @@ func TestWorkflowResourceUpdate_WarningsDoNotStop(t *testing.T) {
 	}
 	if len(resp.Diagnostics.Warnings()) != 1 || len(mock.updates) != 1 {
 		t.Errorf("warnings = %v, updates = %d; want 1 and 1", resp.Diagnostics.Warnings(), len(mock.updates))
-	}
-}
-
-// TestWorkflowResourceUpdate_RefusesStatusRemoval turns Jira's missing status
-// mapping error into one that names the removed status, and updates nothing.
-func TestWorkflowResourceUpdate_RefusesStatusRemoval(t *testing.T) {
-	mock, r, state := newUpdateMock(t)
-	mock.validationErrors = []map[string]interface{}{
-		{"type": "STATUS_MAPPING", "code": "INCORRECT_PROJECT_IDS_IN_STATUS_MAPPING", "level": "ERROR",
-			"message": "We couldn't complete the migration because some projects are missing from the status mappings. We expected project IDs 10124, but received ."},
-	}
-
-	plan := updatePlan(t, state, func(m *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
-		setStatuses(t, m, "10000", "3", "10002")
-		delete(tr, "21")
-		done := tr["31"]
-		done.From = []string{"10000", "3"}
-		tr["31"] = done
-		return tr
-	})
-
-	resp := runUpdate(r, state, plan)
-	errs := resp.Diagnostics.Errors()
-	if len(errs) != 1 {
-		t.Fatalf("errors = %v, want one", errs)
-	}
-	if errs[0].Summary() != "Removing a status from a workflow in use is not supported yet" ||
-		!strings.Contains(errs[0].Detail(), "removes the statuses 10100 from workflow") ||
-		!strings.Contains(errs[0].Detail(), "We expected project IDs 10124") {
-		t.Errorf("error = %s: %s", errs[0].Summary(), errs[0].Detail())
-	}
-	if withPath, ok := errs[0].(interface{ Path() path.Path }); !ok || !withPath.Path().Equal(path.Root("statuses")) {
-		t.Errorf("error is not on statuses: %v", errs[0])
-	}
-	if len(mock.updates) != 0 {
-		t.Errorf("updates = %d, want 0", len(mock.updates))
 	}
 }
 

@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	_ resource.Resource                = &workflowResource{}
-	_ resource.ResourceWithImportState = &workflowResource{}
-	_ resource.ResourceWithModifyPlan  = &workflowResource{}
+	_ resource.Resource                   = &workflowResource{}
+	_ resource.ResourceWithImportState    = &workflowResource{}
+	_ resource.ResourceWithModifyPlan     = &workflowResource{}
+	_ resource.ResourceWithValidateConfig = &workflowResource{}
 )
 
 // NewWorkflowResource returns a new workflow resource.
@@ -34,12 +35,13 @@ type workflowResource struct {
 }
 
 type workflowResourceModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	Statuses    types.List   `tfsdk:"statuses"`
-	Transitions types.Map    `tfsdk:"transitions"`
-	Version     types.Object `tfsdk:"version"`
+	ID             types.String `tfsdk:"id"`
+	Name           types.String `tfsdk:"name"`
+	Description    types.String `tfsdk:"description"`
+	Statuses       types.List   `tfsdk:"statuses"`
+	Transitions    types.Map    `tfsdk:"transitions"`
+	StatusMappings types.Set    `tfsdk:"status_mappings"`
+	Version        types.Object `tfsdk:"version"`
 }
 
 // API request/response types
@@ -116,10 +118,9 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"it does not manage as Jira holds it: the diagram layout, status properties, transition events " +
 			"and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. " +
 			"Jira applies the update to the live workflow, even when projects use it, with no draft " +
-			"workflow scheme. Two changes are refused before Jira changes " +
-			"anything: a new " +
-			"`name`, because Jira's API cannot rename a workflow, and removing a status from a workflow " +
-			"that projects use, because Jira then needs status mappings, which this version does not send. " +
+			"workflow scheme. Removing a status from a workflow that projects use moves the issues in it " +
+			"as `status_mappings` says. A new `name` is refused before Jira changes anything, because " +
+			"Jira's API cannot rename a workflow. " +
 			"A new workflow is created in one request with its statuses and its `transitions`, which keep " +
 			"their configured IDs, once Jira has validated it. Without `transitions`, a new workflow gets " +
 			"only an initial transition into the first status, and Jira warns that the other statuses " +
@@ -148,12 +149,36 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Description: "The IDs of the statuses the workflow uses. When `transitions` is left out, a new " +
 					"workflow's initial transition goes to the first. When the workflow is read, the order in " +
 					"state is kept if Jira holds the same statuses; an import takes Jira's order. A status can " +
-					"be added to a workflow in use; removing one from a workflow that projects use fails " +
-					"before Jira changes anything.",
+					"be added to a workflow in use. Removing one from a workflow that projects use needs a " +
+					"`status_mappings` entry for it.",
 				Required:    true,
 				ElementType: types.StringType,
 			},
 			"transitions": workflowTransitionsAttribute(),
+			"status_mappings": schema.SetNestedAttribute{
+				Description: "Where the issues go when an update removes their status from a workflow that " +
+					"projects use. Each entry moves the issues in one removed status to a status the workflow " +
+					"keeps, in every project and issue type that uses the workflow. Each removed status needs " +
+					"an entry, even one no issue is in, and the update fails before Jira changes anything " +
+					"when one is missing. The provider sends only the entries Jira needs, " +
+					"with a warning about the others. Jira does not keep them, so they are not read back or " +
+					"imported, and changing only them changes nothing in Jira. Remove them once the change is " +
+					"applied: entries left in the configuration apply to any later change that removes the " +
+					"same status, which then does not stop to ask for one.",
+				Optional: true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"old_status_id": schema.StringAttribute{
+							Description: "The ID of the status the update removes.",
+							Required:    true,
+						},
+						"new_status_id": schema.StringAttribute{
+							Description: "The ID of the status the issues move to. It must be one of `statuses`.",
+							Required:    true,
+						},
+					},
+				},
+			},
 			"version": schema.SingleNestedAttribute{
 				Description: "The workflow's current version. Jira needs it to update the workflow.",
 				Computed:    true,
@@ -169,6 +194,62 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				},
 			},
 		},
+	}
+}
+
+// ValidateConfig refuses two status mappings for the same status, a mapping
+// that moves issues to the status they are in, and one that moves them to a
+// status the workflow does not have. It skips values not known at plan.
+func (r *workflowResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var mappings types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_mappings"), &mappings)...)
+	if resp.Diagnostics.HasError() || mappings.IsNull() || mappings.IsUnknown() {
+		return
+	}
+
+	// The statuses, when every one is known.
+	var statuses []string
+	var statusList types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("statuses"), &statusList)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	statusesKnown := !statusList.IsNull() && !statusList.IsUnknown()
+	for _, element := range statusList.Elements() {
+		id, ok := knownString(element)
+		if !ok {
+			statusesKnown = false
+			break
+		}
+		statuses = append(statuses, id)
+	}
+
+	seen := map[string]bool{}
+	for _, element := range mappings.Elements() {
+		obj, ok := element.(types.Object)
+		if !ok || obj.IsNull() || obj.IsUnknown() {
+			continue
+		}
+		attrs := obj.Attributes()
+		oldStatus, oldOK := knownString(attrs["old_status_id"])
+		newStatus, newOK := knownString(attrs["new_status_id"])
+		if oldOK && seen[oldStatus] {
+			resp.Diagnostics.AddAttributeError(path.Root("status_mappings"), "Duplicate status mapping",
+				fmt.Sprintf("status_mappings moves the issues in status %s more than once. Keep one entry for them.", oldStatus))
+		}
+		if oldOK {
+			seen[oldStatus] = true
+		}
+		switch {
+		case oldOK && newOK && oldStatus == newStatus:
+			resp.Diagnostics.AddAttributeError(path.Root("status_mappings"), "Invalid status mapping",
+				fmt.Sprintf("status_mappings moves the issues in status %s to the same status. Map them to "+
+					"a status the workflow keeps.", oldStatus))
+		case newOK && statusesKnown && !slices.Contains(statuses, newStatus):
+			resp.Diagnostics.AddAttributeError(path.Root("status_mappings"), "Invalid status mapping",
+				fmt.Sprintf("status_mappings moves issues to status %s, which is not one of the workflow's "+
+					"statuses. Map them to a status the workflow keeps.", newStatus))
+		}
 	}
 }
 
@@ -212,6 +293,16 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 	if len(statusIDs) == 0 {
 		resp.Diagnostics.AddError("Invalid workflow configuration", "At least one status is required")
 		return
+	}
+
+	// A new workflow has no issues to move.
+	mappings, diags := configuredStatusMappings(ctx, plan.StatusMappings)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if len(mappings) > 0 {
+		resp.Diagnostics.Append(statusMappingsNotNeeded(mappings))
 	}
 
 	// Transitions left out of the configuration are unknown in the plan: the
@@ -611,6 +702,22 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	// A change to status_mappings alone changes nothing in Jira. ModifyPlan
+	// then keeps the version.
+	if plan.Description.Equal(state.Description) && plan.Statuses.Equal(state.Statuses) &&
+		plan.Transitions.Equal(state.Transitions) {
+		plan.ID = state.ID
+		plan.Version = state.Version
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+		return
+	}
+
+	mappings, diags := configuredStatusMappings(ctx, plan.StatusMappings)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var statusIDs []string
 	resp.Diagnostics.Append(plan.Statuses.ElementsAs(ctx, &statusIDs, false)...)
 	if resp.Diagnostics.HasError() {
@@ -667,7 +774,7 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 
 	body := newWorkflowUpdateRequest(live, liveIDs, plan.Description.ValueString(), statuses, transitions)
 
-	resp.Diagnostics.Append(r.validateUpdate(ctx, body, live, liveIDs, statusIDs)...)
+	resp.Diagnostics.Append(r.validateUpdate(ctx, &body, live, liveIDs, statusIDs, mappings)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -706,36 +813,82 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 }
 
 // validateUpdate has Jira check the update without making it. Jira's errors
-// stop the update; its warnings are passed on. A missing status mapping means
-// the update removes a status from a workflow that projects use, which this
-// provider does not support yet, so it gets an error of its own.
-func (r *workflowResource) validateUpdate(ctx context.Context, body workflowUpdateRequest, live *workflowReadItem,
-	liveIDs map[string]string, planned []string) diag.Diagnostics {
-	errs, diags, err := r.validateWorkflow(ctx, "/rest/api/3/workflows/update/validation", live.Name, body)
+// stop the update; its warnings are passed on. Jira asks for status mappings
+// when the update removes statuses from a workflow that projects use. The
+// configured status_mappings are then added to body, for every project and
+// issue type that uses the workflow and as the workflow's default mappings,
+// and Jira checks the update again. A removed status that no entry maps to a
+// status the workflow keeps stops the update first.
+func (r *workflowResource) validateUpdate(ctx context.Context, body *workflowUpdateRequest, live *workflowReadItem,
+	liveIDs map[string]string, planned []string, configured []workflowStatusMappingValue) diag.Diagnostics {
+	const validation = "/rest/api/3/workflows/update/validation"
+	errs, diags, err := r.validateWorkflow(ctx, validation, live.Name, body)
 	if err != nil {
 		diags.AddError("Error validating workflow update", "Nothing was changed in Jira. "+err.Error())
 		return diags
 	}
-	if len(errs) == 0 {
+	removed := removedStatusIDs(live, liveIDs, planned)
+	if len(removed) == 0 || !slices.ContainsFunc(errs, isStatusMappingError) {
+		if len(errs) > 0 {
+			diags.AddError(fmt.Sprintf("Jira rejected the update of workflow %q", live.Name),
+				"Nothing was changed in Jira. "+workflowProblems(errs))
+			return diags
+		}
+		if len(configured) > 0 {
+			diags.Append(statusMappingsNotNeeded(configured))
+		}
 		return diags
 	}
 
-	jiraSaid := workflowProblems(errs)
-	if slices.ContainsFunc(errs, func(e workflowValidationError) bool { return e.Type == "STATUS_MAPPING" }) {
-		diags.AddAttributeError(path.Root("statuses"),
-			"Removing a status from a workflow in use is not supported yet",
-			fmt.Sprintf("The update removes the statuses %s from workflow %q. Projects use the workflow, "+
-				"so Jira needs status mappings that move each project's issues out of those statuses, even "+
-				"when none are in them. This version of the provider does not send status mappings, so "+
-				"nothing was changed in Jira. Keep the statuses in the configuration, or remove them in "+
-				"Jira's workflow editor first and then here.\n\n%s",
-				strings.Join(removedStatusIDs(live, liveIDs, planned), ", "), live.Name, jiraSaid))
+	// Jira's warnings come again with the second check.
+	diags = nil
+	mapped := mapRemovedStatuses(removed, planned, configured)
+	if len(mapped.missing) > 0 {
+		diags.AddAttributeError(path.Root("status_mappings"), "Status mappings needed",
+			fmt.Sprintf("The update removes statuses from workflow %q, which projects use, so Jira needs to "+
+				"know where their issues go. Add a status_mappings entry for each of these, even one no "+
+				"issue is in, with the ID of a status the workflow keeps:\n  %s\nNothing was changed "+
+				"in Jira.\n\n%s", live.Name, r.statusLabels(ctx, mapped.missing), workflowProblems(errs)))
+		return diags
+	}
+	if len(mapped.invalid) > 0 {
+		entries := make([]string, len(mapped.invalid))
+		for i, m := range mapped.invalid {
+			entries[i] = m.String()
+		}
+		diags.AddAttributeError(path.Root("status_mappings"), "Invalid status mapping",
+			"These status_mappings entries move issues to a status the workflow will not have:\n  "+
+				strings.Join(entries, "\n  ")+"\nMap them to one of its statuses. Nothing was changed in Jira.")
 		return diags
 	}
 
-	diags.AddError(fmt.Sprintf("Jira rejected the update of workflow %q", live.Name),
-		"Nothing was changed in Jira. "+jiraSaid)
+	usages, err := r.workflowUsages(ctx, live.ID)
+	if err != nil {
+		diags.AddError("Error validating workflow update", "Nothing was changed in Jira. "+err.Error())
+		return diags
+	}
+	body.Workflows[0] = body.Workflows[0].withStatusMappings(mapped.migrations, usages)
+
+	errs, diags, err = r.validateWorkflow(ctx, validation, live.Name, body)
+	if err != nil {
+		diags.AddError("Error validating workflow update", "Nothing was changed in Jira. "+err.Error())
+		return diags
+	}
+	if len(errs) > 0 {
+		diags.AddError(fmt.Sprintf("Jira rejected the update of workflow %q", live.Name),
+			"Nothing was changed in Jira. "+workflowProblems(errs))
+		return diags
+	}
+	if len(mapped.unused) > 0 {
+		diags.Append(statusMappingsNotNeeded(mapped.unused))
+	}
 	return diags
+}
+
+// isStatusMappingError reports whether Jira's validation error asks for
+// status mappings.
+func isStatusMappingError(e workflowValidationError) bool {
+	return e.Type == "STATUS_MAPPING"
 }
 
 func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

@@ -23,15 +23,19 @@ type workflowUpdateRequest struct {
 
 // workflowUpdateItem is the whole of one workflow. Jira replaces the workflow
 // with it: a status, transition, layout or rule ID left out is removed or reset.
-// Jira ignores a name here, so the update cannot rename a workflow.
+// Jira ignores a name here, so the update cannot rename a workflow. The status
+// mappings move issues out of the statuses an update removes; Jira needs them
+// only when projects use the workflow.
 type workflowUpdateItem struct {
-	ID                              string                  `json:"id"`
-	Description                     string                  `json:"description"`
-	Version                         workflowVersionAPI      `json:"version"`
-	StartPointLayout                json.RawMessage         `json:"startPointLayout,omitempty"`
-	LoopedTransitionContainerLayout json.RawMessage         `json:"loopedTransitionContainerLayout,omitempty"`
-	Statuses                        []workflowStatusAPI     `json:"statuses"`
-	Transitions                     []workflowTransitionAPI `json:"transitions"`
+	ID                              string                       `json:"id"`
+	Description                     string                       `json:"description"`
+	Version                         workflowVersionAPI           `json:"version"`
+	StartPointLayout                json.RawMessage              `json:"startPointLayout,omitempty"`
+	LoopedTransitionContainerLayout json.RawMessage              `json:"loopedTransitionContainerLayout,omitempty"`
+	Statuses                        []workflowStatusAPI          `json:"statuses"`
+	Transitions                     []workflowTransitionAPI      `json:"transitions"`
+	DefaultStatusMappings           []workflowStatusMigrationAPI `json:"defaultStatusMappings,omitempty"`
+	StatusMappings                  []workflowStatusMappingAPI   `json:"statusMappings,omitempty"`
 }
 
 // workflowValidationRequest asks Jira to check a create or update request,

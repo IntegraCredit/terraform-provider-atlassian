@@ -512,8 +512,10 @@ func (i *inUseIssue) status() (string, error) {
 // project uses through a workflow scheme and that has an issue: it adds a
 // status with transitions into and out of it. Jira applies the update to the
 // live workflow, with no draft workflow scheme, and the issue can take the new
-// transitions at once. Removing the status again needs status mappings, so it
-// fails before Jira changes anything, and so does a new name.
+// transitions at once. A new name fails before Jira changes anything, and so
+// does removing the status again without status mappings. With a mapping, the
+// status goes and the issue in it moves. Taking the mapping out of the
+// configuration afterwards changes nothing in Jira.
 func TestIntegrationWorkflowResource_updateInUse(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
@@ -533,6 +535,10 @@ func TestIntegrationWorkflowResource_updateInUse(t *testing.T) {
 	t.Cleanup(func() { objects.cleanup(t, client) })
 
 	config := func(stage int) string { return inUseTestConfig(rName, projectKey, leadAccountID, stage, true) }
+	// mapDoneToDoing moves the issues in done to doing when done goes.
+	mapDoneToDoing := strings.Replace(config(1), "  statuses    = [",
+		"  status_mappings = [{\n    old_status_id = atlassian_jira_status.done.id\n"+
+			"    new_status_id = atlassian_jira_status.doing.id\n  }]\n  statuses    = [", 1)
 	expectUpdate := resource.ConfigPlanChecks{
 		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate)},
 	}
@@ -551,6 +557,34 @@ func TestIntegrationWorkflowResource_updateInUse(t *testing.T) {
 		}
 		if status != http.StatusNotFound {
 			return fmt.Errorf("workflow scheme %s has a draft: %v", rs.Primary.ID, draft)
+		}
+		return nil
+	}
+
+	// issueIn checks that the issue is in the given status.
+	issueIn := func(name string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			got, err := issue.status()
+			if err != nil {
+				return err
+			}
+			if want := s.RootModule().Resources["atlassian_jira_status."+name].Primary.ID; got != want {
+				return fmt.Errorf("%s is in status %s, want %s (%s)", issue.key, got, name, want)
+			}
+			return nil
+		}
+	}
+
+	// recordVersion records the workflow's version number, and
+	// unchangedVersion checks it is still the same.
+	var versionNumber string
+	recordVersion := func(s *terraform.State) error {
+		versionNumber = s.RootModule().Resources[address].Primary.Attributes["version.number"]
+		return nil
+	}
+	unchangedVersion := func(s *terraform.State) error {
+		if got := s.RootModule().Resources[address].Primary.Attributes["version.number"]; got != versionNumber {
+			return fmt.Errorf("version.number = %s, want %s: the workflow changed", got, versionNumber)
 		}
 		return nil
 	}
@@ -620,10 +654,11 @@ func TestIntegrationWorkflowResource_updateInUse(t *testing.T) {
 				Config:   config(2),
 				PlanOnly: true,
 			},
-			// Removing done from the workflow in use fails before Jira changes it.
+			// Removing done, with the issue in it, fails before Jira changes
+			// the workflow when no status mapping says where the issue goes.
 			{
 				Config:      config(1),
-				ExpectError: regexp.MustCompile(`Removing a status from a workflow in use is not supported yet`),
+				ExpectError: regexp.MustCompile(`Status mappings needed`),
 			},
 			{
 				Config:   config(2),
@@ -634,6 +669,31 @@ func TestIntegrationWorkflowResource_updateInUse(t *testing.T) {
 				Config:      strings.Replace(config(2), fmt.Sprintf("name        = %q", rName), fmt.Sprintf("name        = %q", rName+"-renamed"), 1),
 				ExpectError: regexp.MustCompile(`Renaming a workflow is not supported`),
 			},
+			// With a mapping, done goes and the issue moves to doing.
+			{
+				Config:           mapDoneToDoing,
+				ConfigPlanChecks: expectUpdate,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(address, "statuses.#", "2"),
+					resource.TestCheckResourceAttr(address, "transitions.%", "3"),
+					resource.TestCheckResourceAttr(address, "status_mappings.#", "1"),
+					issueIn("doing"),
+					recordVersion,
+				),
+			},
+			{
+				Config:   mapDoneToDoing,
+				PlanOnly: true,
+			},
+			// Taking the mapping out changes nothing in Jira.
+			{
+				Config:           config(1),
+				ConfigPlanChecks: expectUpdate,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(address, "status_mappings.#"),
+					unchangedVersion,
+				),
+			},
 			// Delete the project for good, so the destroy can delete the
 			// workflow scheme. The refresh finds the project and its scheme
 			// assignment gone, and the rest has nothing to change.
@@ -643,7 +703,7 @@ func TestIntegrationWorkflowResource_updateInUse(t *testing.T) {
 						t.Fatal(err)
 					}
 				},
-				Config:           inUseTestConfig(rName, projectKey, leadAccountID, 2, false),
+				Config:           inUseTestConfig(rName, projectKey, leadAccountID, 1, false),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
 		},
