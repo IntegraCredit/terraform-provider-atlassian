@@ -610,6 +610,10 @@ func noBackoff(t *testing.T) *[]int {
 
 const lockConflictBody = `{"errorMessages":["Failed to acquire lock"],"errors":{}}`
 
+// migrationConflictBody is Jira's 409 for a change that moves issues while
+// another change is moving issues on the site.
+const migrationConflictBody = `{"errorMessages":["An existing migration is currently in progress."],"errors":{}}`
+
 // conflictServer answers 409 with conflictBody to the first conflicts
 // requests and 200 to the rest. It checks that every request carries
 // wantBody, and counts the requests.
@@ -639,30 +643,34 @@ func conflictServer(t *testing.T, conflictBody string, conflicts int32, wantBody
 	return client, &requests
 }
 
-// TestLockConflictRetry retries Jira's 409 "Failed to acquire lock" whatever
-// the method, a POST or PATCH included, and returns the response of the retry.
+// TestLockConflictRetry retries Jira's 409 "Failed to acquire lock", and its
+// 409 for a migration in progress, whatever the method, a POST or PATCH
+// included, and returns the response of the retry.
 func TestLockConflictRetry(t *testing.T) {
+	bodies := map[string]string{"lock": lockConflictBody, "migration": migrationConflictBody}
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
-		t.Run(method, func(t *testing.T) {
-			waits := noBackoff(t)
-			client, requests := conflictServer(t, lockConflictBody, 1, `{"name":"x"}`)
+		for name, body := range bodies {
+			t.Run(method+" "+name, func(t *testing.T) {
+				waits := noBackoff(t)
+				client, requests := conflictServer(t, body, 1, `{"name":"x"}`)
 
-			resp, err := client.Do(context.Background(), method, "/statuses", []byte(`{"name":"x"}`))
-			if err != nil {
-				t.Fatalf("unexpected error: %s", err)
-			}
-			defer resp.Body.Close()
+				resp, err := client.Do(context.Background(), method, "/statuses", []byte(`{"name":"x"}`))
+				if err != nil {
+					t.Fatalf("unexpected error: %s", err)
+				}
+				defer resp.Body.Close()
 
-			if resp.StatusCode != http.StatusOK {
-				t.Errorf("status = %d, want 200", resp.StatusCode)
-			}
-			if got := requests.Load(); got != 2 {
-				t.Errorf("requests = %d, want 2", got)
-			}
-			if !slices.Equal(*waits, []int{0}) {
-				t.Errorf("backoff attempts = %v, want [0]", *waits)
-			}
-		})
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("status = %d, want 200", resp.StatusCode)
+				}
+				if got := requests.Load(); got != 2 {
+					t.Errorf("requests = %d, want 2", got)
+				}
+				if !slices.Equal(*waits, []int{0}) {
+					t.Errorf("backoff attempts = %v, want [0]", *waits)
+				}
+			})
+		}
 	}
 }
 

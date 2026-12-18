@@ -23,9 +23,14 @@ const (
 	maxRetryAfterSeconds = 60
 )
 
-// lockConflictMessage is the error message of Jira's 409 for a configuration
-// change that could not get its lock, because another change held it.
-const lockConflictMessage = "Failed to acquire lock"
+// lockConflictMessages are the error messages of Jira's 409s for a change
+// refused because another one was in progress: a configuration change that
+// could not get its lock, and a change that moves issues while another
+// change is moving issues on the site. Jira applied nothing in either case.
+var lockConflictMessages = []string{
+	"Failed to acquire lock",
+	"An existing migration is currently in progress",
+}
 
 // backoff returns how long Do waits before it sends a request again after a
 // server error or a lock conflict. Tests replace it so they do not wait.
@@ -182,8 +187,8 @@ func idempotentMethod(method string) bool {
 	return false
 }
 
-// lockConflict reports whether resp is Jira's 409 "Failed to acquire lock".
-// It reads the body of a 409 and puts a copy back, so the caller can still
+// lockConflict reports whether resp is one of Jira's 409s for a change that
+// waits on another, as lockConflictMessages lists them. It reads the body of a 409 and puts a copy back, so the caller can still
 // read Jira's message.
 func lockConflict(resp *http.Response) bool {
 	if resp.StatusCode != http.StatusConflict {
@@ -203,8 +208,10 @@ func lockConflict(resp *http.Response) bool {
 		return false
 	}
 	for _, message := range jiraError.ErrorMessages {
-		if strings.Contains(message, lockConflictMessage) {
-			return true
+		for _, conflict := range lockConflictMessages {
+			if strings.Contains(message, conflict) {
+				return true
+			}
 		}
 	}
 	return false
@@ -215,9 +222,9 @@ func lockConflict(resp *http.Response) bool {
 // server error (5xx) only for an idempotent request: the server may have
 // applied a POST or PATCH before it failed, and sending it again could, for
 // example, create something twice. For any other request, Do returns the
-// server error's response. It retries Jira's 409 "Failed to acquire lock"
-// whatever its method, because Jira applied nothing; after the last retry it
-// returns that 409's response. Any other 409 is returned at once. The body
+// server error's response. It retries Jira's 409 for a change that waits on
+// another, such as "Failed to acquire lock", whatever its method, because
+// Jira applied nothing; after the last retry it returns that 409's response. Any other 409 is returned at once. The body
 // parameter uses bytes.NewReader so it can be replayed on retries.
 func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts ...RequestOption) (*http.Response, error) {
 	var options requestOptions
