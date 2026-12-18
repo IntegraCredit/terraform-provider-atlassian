@@ -118,13 +118,7 @@ func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string,
 	statusDefs := make([]workflowCreateStatus, len(statuses))
 	workflowStatuses := make([]workflowStatusAPI, len(statuses))
 	for i, s := range statuses {
-		statusDefs[i] = workflowCreateStatus{
-			ID:              s.ID,
-			Name:            s.Name,
-			Description:     s.Description,
-			StatusCategory:  s.statusCategoryKey(),
-			StatusReference: s.ID,
-		}
+		statusDefs[i] = workflowStatusDefinition(s)
 		ws := workflowStatusAPI{StatusReference: s.ID, Properties: json.RawMessage(`{}`)}
 		if prev, ok := liveStatuses[s.ID]; ok {
 			ws.Layout = rawOrNil(prev.Layout)
@@ -147,6 +141,18 @@ func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string,
 			Statuses:                        workflowStatuses,
 			Transitions:                     transitionsToAPI(transitions, live.Transitions, liveIDs),
 		}},
+	}
+}
+
+// workflowStatusDefinition is an existing status as a create or update
+// request lists it: unchanged, with its ID as its statusReference.
+func workflowStatusDefinition(s statusAPIItem) workflowCreateStatus {
+	return workflowCreateStatus{
+		ID:              s.ID,
+		Name:            s.Name,
+		Description:     s.Description,
+		StatusCategory:  s.statusCategoryKey(),
+		StatusReference: s.ID,
 	}
 }
 

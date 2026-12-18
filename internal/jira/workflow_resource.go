@@ -458,13 +458,7 @@ func newWorkflowCreateRequest(name, description string, statuses []statusAPIItem
 	createStatuses := make([]workflowCreateStatus, len(statuses))
 	statusRefs := make([]workflowCreateStatusRef, len(statuses))
 	for i, s := range statuses {
-		createStatuses[i] = workflowCreateStatus{
-			ID:              s.ID,
-			Name:            s.Name,
-			Description:     s.Description,
-			StatusCategory:  s.statusCategoryKey(),
-			StatusReference: s.ID,
-		}
+		createStatuses[i] = workflowStatusDefinition(s)
 		statusRefs[i] = workflowCreateStatusRef{
 			StatusReference: s.ID,
 			Properties:      map[string]string{},
@@ -817,7 +811,8 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 // when the update removes statuses from a workflow that projects use. The
 // configured status_mappings are then added to body, for every project and
 // issue type that uses the workflow and as the workflow's default mappings,
-// and Jira checks the update again. A removed status that no entry maps to a
+// with the removed statuses added to the request's statuses, and Jira checks
+// the update again. A removed status that no entry maps to a
 // status the workflow keeps stops the update first.
 func (r *workflowResource) validateUpdate(ctx context.Context, body *workflowUpdateRequest, live *workflowReadItem,
 	liveIDs map[string]string, planned []string, configured []workflowStatusMappingValue) diag.Diagnostics {
@@ -868,6 +863,18 @@ func (r *workflowResource) validateUpdate(ctx context.Context, body *workflowUpd
 		return diags
 	}
 	body.Workflows[0] = body.Workflows[0].withStatusMappings(mapped.migrations, usages)
+
+	// Jira looks for the statuses the mappings move issues out of among the
+	// request's statuses only. Without them there, it reports that each one
+	// "is not in the original workflow".
+	removedStatuses, err := r.getStatuses(ctx, removed)
+	if err != nil {
+		diags.AddError("Error validating workflow update", "Nothing was changed in Jira. "+err.Error())
+		return diags
+	}
+	for _, s := range removedStatuses {
+		body.Statuses = append(body.Statuses, workflowStatusDefinition(s))
+	}
 
 	errs, diags, err = r.validateWorkflow(ctx, validation, live.Name, body)
 	if err != nil {

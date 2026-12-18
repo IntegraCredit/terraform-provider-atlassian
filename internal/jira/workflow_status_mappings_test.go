@@ -46,8 +46,12 @@ func removeReview(t *testing.T, mappings ...workflowStatusMappingValue) func(m *
 	}
 }
 
-// updateMappings is the status mapping part of an update request.
+// updateMappings is the status mapping part of an update request, with the
+// IDs of the statuses it lists.
 type updateMappings struct {
+	Statuses []struct {
+		ID string `json:"id"`
+	} `json:"statuses"`
 	Workflows []struct {
 		DefaultStatusMappings []workflowStatusMigrationAPI `json:"defaultStatusMappings"`
 		StatusMappings        []workflowStatusMappingAPI   `json:"statusMappings"`
@@ -101,10 +105,20 @@ func TestWorkflowResourceUpdate_StatusMappingsNeeded(t *testing.T) {
 	}
 }
 
+// statusIDs returns the IDs of the statuses an update request lists.
+func (u updateMappings) statusIDs() []string {
+	ids := make([]string, len(u.Statuses))
+	for i, s := range u.Statuses {
+		ids[i] = s.ID
+	}
+	return ids
+}
+
 // TestWorkflowResourceUpdate_SendsStatusMappings sends the mapping for the
 // removed status to every project and issue type that uses the workflow, and
-// as the workflow's default, once Jira asks for mappings. An entry for a
-// status the update keeps is not sent, with a warning.
+// as the workflow's default, once Jira asks for mappings, with the removed
+// status among the request's statuses. An entry for a status the update keeps
+// is not sent, with a warning.
 func TestWorkflowResourceUpdate_SendsStatusMappings(t *testing.T) {
 	mock, r, state := newUpdateMock(t)
 	mock.projectUsages = map[string][]string{"10200": {"10001", "10003"}, "10124": {"10002"}}
@@ -125,11 +139,17 @@ func TestWorkflowResourceUpdate_SendsStatusMappings(t *testing.T) {
 	if len(mock.validations) != 2 || len(mock.updates) != 1 {
 		t.Fatalf("validations = %d, updates = %d; want 2 and 1", len(mock.validations), len(mock.updates))
 	}
-	if first := decodeUpdateMappings(t, mock.validations[0]); first.Workflows[0].StatusMappings != nil ||
-		first.Workflows[0].DefaultStatusMappings != nil {
+	first := decodeUpdateMappings(t, mock.validations[0])
+	if first.Workflows[0].StatusMappings != nil || first.Workflows[0].DefaultStatusMappings != nil {
 		t.Errorf("the first validation sent status mappings: %s", mock.validations[0])
 	}
+	if got := first.statusIDs(); !slices.Equal(got, []string{"10000", "3", "10002"}) {
+		t.Errorf("first validation statuses = %v, want the planned ones", got)
+	}
 	requireJSONEqual(t, mock.validations[1], string(mock.updates[0]))
+	if got := decodeUpdateMappings(t, mock.updates[0]).statusIDs(); !slices.Equal(got, []string{"10000", "3", "10002", "10100"}) {
+		t.Errorf("update statuses = %v, want the planned ones and the removed 10100", got)
+	}
 
 	migrations := []workflowStatusMigrationAPI{{OldStatusReference: "10100", NewStatusReference: "3"}}
 	got := decodeUpdateMappings(t, mock.updates[0]).Workflows[0]
