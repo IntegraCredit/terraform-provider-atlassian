@@ -77,6 +77,7 @@ type workflowReadResponse struct {
 // status's ID. For an existing global status the two are the same.
 type workflowReadStatus struct {
 	ID              string `json:"id"`
+	Name            string `json:"name"`
 	StatusReference string `json:"statusReference"`
 }
 
