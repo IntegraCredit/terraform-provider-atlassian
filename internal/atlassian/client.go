@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -217,6 +219,17 @@ func lockConflict(resp *http.Response) bool {
 	return false
 }
 
+// droppedConnection reports whether err means the connection broke while
+// the request or its response was on the way: the server or a proxy reset
+// or closed it, or a write hit a closed one. Sending the request again can
+// get past it. An unknown host, a refused connection, a bad certificate or
+// a timeout is not a dropped connection, so a misconfigured URL fails at
+// once rather than after every retry.
+func droppedConnection(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 // Do executes an HTTP request. It retries a rate-limited request (429)
 // whatever its method, because the server did not process it. It retries a
 // server error (5xx) only for an idempotent request: the server may have
@@ -224,8 +237,13 @@ func lockConflict(resp *http.Response) bool {
 // example, create something twice. For any other request, Do returns the
 // server error's response. It retries Jira's 409 for a change that waits on
 // another, such as "Failed to acquire lock", whatever its method, because
-// Jira applied nothing; after the last retry it returns that 409's response. Any other 409 is returned at once. The body
-// parameter uses bytes.NewReader so it can be replayed on retries.
+// Jira applied nothing; after the last retry it returns that 409's response.
+// Any other 409 is returned at once. It retries a dropped connection, while
+// sending the request or reading the response, for an idempotent request
+// only, for the same reason as a server error; to see a drop while the
+// response is read, it reads the body of an idempotent request's response
+// before it returns. The body parameter uses bytes.NewReader so it can be
+// replayed on retries.
 func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts ...RequestOption) (*http.Response, error) {
 	var options requestOptions
 	for _, opt := range opts {
@@ -257,6 +275,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
+			if retryServerErrors && attempt < maxRetries && ctx.Err() == nil && droppedConnection(err) {
+				if err := sleepWithContext(ctx, backoff(attempt)); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			return nil, fmt.Errorf("executing request: %w", err)
 		}
 
@@ -293,6 +317,24 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 				return nil, err
 			}
 			continue
+		}
+
+		// Read an idempotent request's response here, so a connection
+		// dropped while the body arrives is retried like one dropped
+		// before the response.
+		if retryServerErrors {
+			raw, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				if attempt < maxRetries && ctx.Err() == nil && droppedConnection(err) {
+					if err := sleepWithContext(ctx, backoff(attempt)); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				return nil, fmt.Errorf("reading response: %w", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
 		}
 
 		return resp, nil
