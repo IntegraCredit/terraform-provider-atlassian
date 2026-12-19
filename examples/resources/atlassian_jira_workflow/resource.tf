@@ -37,14 +37,15 @@ resource "atlassian_jira_workflow" "example" {
       to   = atlassian_jira_status.to_do.id
     }
 
-    # Fires Jira's Generic Event, whose notifications the notification scheme
-    # sets. Event IDs are listed by GET /rest/api/3/events.
+    # Fires Jira's Issue Resolved event in place of the Generic Event, so the
+    # notification scheme's recipients for it are notified. Event IDs are
+    # listed by GET /rest/api/3/events.
     "31" = {
       name                  = "Done"
       type                  = "DIRECTED"
       from                  = [atlassian_jira_status.in_progress.id]
       to                    = atlassian_jira_status.done.id
-      custom_issue_event_id = "13"
+      custom_issue_event_id = "4"
       actions = [{
         rule_key   = "system:update-field"
         parameters = { field = "resolution", value = "10000", mode = "replace" }

@@ -29,6 +29,32 @@ import (
 // of a screen ID.
 var numericIDPattern = regexp.MustCompile(`^[0-9]+$`)
 
+// genericEventID is the ID of Jira's Generic Event, which a transition fires
+// when it names no other event. Jira stores it as no event: a transition sent
+// with it reads back without one.
+const genericEventID = "13"
+
+// notGenericEvent refuses the Generic Event as a transition's event, which
+// Jira would drop, so the apply would fail after Jira made the change.
+type notGenericEvent struct{}
+
+func (notGenericEvent) Description(context.Context) string {
+	return "must not be " + genericEventID + ", Jira's Generic Event"
+}
+
+func (v notGenericEvent) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (notGenericEvent) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() != genericEventID {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Generic Event is the default event",
+		"Event "+genericEventID+" is Jira's Generic Event, which a transition fires when it names no other "+
+			"event. Jira stores it as no event, so leave custom_issue_event_id out for it.")
+}
+
 // transitionScreenRuleKey is the rule key of a transition's screen in the
 // bulk workflow APIs. Its one parameter, screenId, names the screen.
 const transitionScreenRuleKey = "system:transition-screen"
@@ -364,13 +390,18 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 					},
 				},
 				"custom_issue_event_id": schema.StringAttribute{
-					Description: "The ID of the event the transition fires in place of Jira's default, for " +
-						"a notification scheme to act on. Leave it out for the default: when `transitions` " +
-						"is set, a transition that fires another event in Jira goes back to the default on " +
-						"the next update. With `transitions` left out, events stay as Jira holds them.",
+					Description: "The ID of the event the transition fires in place of Jira's default, the " +
+						"Generic Event (13), for a notification scheme to act on. Event IDs are listed by " +
+						"`GET /rest/api/3/events`; Jira does not check that the event exists. Leave it out for " +
+						"the Generic Event, which Jira stores as no event, so 13 is refused: when " +
+						"`transitions` is set, a transition that fires another event in Jira goes back to " +
+						"the Generic Event on the next update. With `transitions` left out, events stay as " +
+						"Jira holds them.",
 					Optional: true,
-					Validators: []validator.String{stringvalidator.RegexMatches(numericIDPattern,
-						"must be an event ID: digits only")},
+					Validators: []validator.String{
+						stringvalidator.RegexMatches(numericIDPattern, "must be an event ID: digits only"),
+						notGenericEvent{},
+					},
 				},
 			},
 		},

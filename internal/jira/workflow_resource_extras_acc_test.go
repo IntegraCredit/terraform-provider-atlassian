@@ -155,6 +155,7 @@ func TestAccWorkflowResource_statusPropertiesEventsAndScreenRules(t *testing.T) 
 			invalid(`  status_properties = { "10200" = {} }`, "", "", `at least 1`),
 			invalid(`  status_properties = { "10300" = { "a" = "b" } }`, "", "", `Invalid status properties`),
 			invalid("", `      custom_issue_event_id = "Issue Resolved"`+"\n", "", `must be an event ID`),
+			invalid("", `      custom_issue_event_id = "13"`+"\n", "", `Generic Event is the default event`),
 			invalid("", `      screen_rule = { rule_key = "system:transition-screen" }`+"\n", "", `none of`),
 			invalid("", `      screen_id   = "10050"`+"\n"+appScreen, "", `cannot be specified when`),
 			invalid(`  change_summary = "first line\nsecond line"`, "", "", `must not contain control characters`),

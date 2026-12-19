@@ -62,9 +62,9 @@ data "atlassian_jira_workflow" "test" {
 `, name, description, attributes, eventLine)
 }
 
-// systemEventIDs returns the IDs of Jira's Generic Event and Issue Updated
-// events.
-func systemEventIDs(t *testing.T, client *atlassian.Client) (generic, updated string) {
+// systemEventIDs returns the IDs of Jira's Issue Resolved and Issue Updated
+// events. A transition cannot name the Generic Event, which is the default.
+func systemEventIDs(t *testing.T, client *atlassian.Client) (resolved, updated string) {
 	t.Helper()
 	var events []struct {
 		ID   int64  `json:"id"`
@@ -75,16 +75,16 @@ func systemEventIDs(t *testing.T, client *atlassian.Client) (generic, updated st
 	}
 	for _, e := range events {
 		switch e.Name {
-		case "Generic Event":
-			generic = fmt.Sprint(e.ID)
+		case "Issue Resolved":
+			resolved = fmt.Sprint(e.ID)
 		case "Issue Updated":
 			updated = fmt.Sprint(e.ID)
 		}
 	}
-	if generic == "" || updated == "" {
-		t.Fatalf("events %v lack Generic Event or Issue Updated", events)
+	if resolved == "" || updated == "" {
+		t.Fatalf("events %v lack Issue Resolved or Issue Updated", events)
 	}
-	return generic, updated
+	return resolved, updated
 }
 
 // checkRawExtras checks what Jira holds for the workflow: the properties of
@@ -182,10 +182,10 @@ func TestIntegrationWorkflowResource_statusPropertiesAndEvents(t *testing.T) {
 			t.Logf("cleanup: deleting workflow %s: %s", id, err)
 		}
 	})
-	generic, updatedEvent := systemEventIDs(t, client)
+	resolved, updatedEvent := systemEventIDs(t, client)
 
 	created := extrasTestConfig(rName, description,
-		`  status_properties = { (atlassian_jira_status.doing.id) = { "jira.issue.editable" = "false" } }`, generic)
+		`  status_properties = { (atlassian_jira_status.doing.id) = { "jira.issue.editable" = "false" } }`, resolved)
 	updated := extrasTestConfig(rName, description,
 		`  status_properties = { (atlassian_jira_status.done.id) = { "jira.issue.editable" = "false" } }
   change_summary    = "`+summary+`"`, updatedEvent)
@@ -203,14 +203,14 @@ func TestIntegrationWorkflowResource_statusPropertiesAndEvents(t *testing.T) {
 				Config: created,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(address, "status_properties.%", "1"),
-					resource.TestCheckResourceAttr(address, "transitions.11.custom_issue_event_id", generic),
+					resource.TestCheckResourceAttr(address, "transitions.11.custom_issue_event_id", resolved),
 					resource.TestCheckNoResourceAttr(address, "transitions.1.custom_issue_event_id"),
 					resource.TestCheckNoResourceAttr(address, "transitions.21.custom_issue_event_id"),
-					checkRawExtras(t, "atlassian_jira_status.doing", locked, map[string]string{"11": generic}),
+					checkRawExtras(t, "atlassian_jira_status.doing", locked, map[string]string{"11": resolved}),
 					resource.TestCheckResourceAttrPair(data, "id", address, "id"),
 					resource.TestCheckResourceAttr(data, "status_properties.%", "1"),
 					resource.TestCheckResourceAttr(data, "transitions.%", "3"),
-					resource.TestCheckResourceAttr(data, "transitions.11.custom_issue_event_id", generic),
+					resource.TestCheckResourceAttr(data, "transitions.11.custom_issue_event_id", resolved),
 				),
 			},
 			{

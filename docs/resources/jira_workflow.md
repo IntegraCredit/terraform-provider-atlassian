@@ -51,14 +51,15 @@ resource "atlassian_jira_workflow" "example" {
       to   = atlassian_jira_status.to_do.id
     }
 
-    # Fires Jira's Generic Event, whose notifications the notification scheme
-    # sets. Event IDs are listed by GET /rest/api/3/events.
+    # Fires Jira's Issue Resolved event in place of the Generic Event, so the
+    # notification scheme's recipients for it are notified. Event IDs are
+    # listed by GET /rest/api/3/events.
     "31" = {
       name                  = "Done"
       type                  = "DIRECTED"
       from                  = [atlassian_jira_status.in_progress.id]
       to                    = atlassian_jira_status.done.id
-      custom_issue_event_id = "13"
+      custom_issue_event_id = "4"
       actions = [{
         rule_key   = "system:update-field"
         parameters = { field = "resolution", value = "10000", mode = "replace" }
@@ -193,7 +194,7 @@ Optional:
 
 - `actions` (Attributes List) The transition's post functions, in the order they run. Defaults to none. (see [below for nested schema](#nestedatt--transitions--actions))
 - `conditions` (Attributes) The transition's conditions, as a group of rules and nested groups. Omit conditions instead of specifying a group with no rules and no groups. (see [below for nested schema](#nestedatt--transitions--conditions))
-- `custom_issue_event_id` (String) The ID of the event the transition fires in place of Jira's default, for a notification scheme to act on. Leave it out for the default: when `transitions` is set, a transition that fires another event in Jira goes back to the default on the next update. With `transitions` left out, events stay as Jira holds them.
+- `custom_issue_event_id` (String) The ID of the event the transition fires in place of Jira's default, the Generic Event (13), for a notification scheme to act on. Event IDs are listed by `GET /rest/api/3/events`; Jira does not check that the event exists. Leave it out for the Generic Event, which Jira stores as no event, so 13 is refused: when `transitions` is set, a transition that fires another event in Jira goes back to the Generic Event on the next update. With `transitions` left out, events stay as Jira holds them.
 - `description` (String) The transition's description. Defaults to an empty string.
 - `from` (Set of String) The IDs of the statuses a `DIRECTED` transition starts from. Empty for `INITIAL` and `GLOBAL` transitions, which is the default.
 - `properties` (Map of String) The transition's properties. Defaults to none.
