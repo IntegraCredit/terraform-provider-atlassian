@@ -18,10 +18,13 @@ import (
 
 // projectSchemeAssignmentCase describes one resource that assigns a scheme to a
 // project through PUT {path} and reads it back through GET {path}?projectId=.
+// With switchPath, a change of scheme goes through POST {switchPath} instead,
+// as for workflow schemes.
 type projectSchemeAssignmentCase struct {
 	resourceType string
 	schemeAttr   string
 	path         string
+	switchPath   string
 	bodyKey      string
 	entryKey     string
 	numericID    bool
@@ -49,6 +52,7 @@ var projectSchemeAssignmentCases = []projectSchemeAssignmentCase{
 		resourceType: "atlassian_jira_project_workflow_scheme",
 		schemeAttr:   "workflow_scheme_id",
 		path:         "/rest/api/3/workflowscheme/project",
+		switchPath:   "/rest/api/3/workflowscheme/project/switch",
 		bodyKey:      "workflowSchemeId",
 		entryKey:     "workflowScheme",
 		numericID:    true,
@@ -82,6 +86,9 @@ func (m *projectSchemeAssignmentMock) server(t *testing.T, tc projectSchemeAssig
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
+		if tc.switchPath != "" && m.serveSwitch(w, r, tc, projectID) {
+			return
+		}
 		if r.URL.Path != tc.path {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -133,6 +140,63 @@ func (m *projectSchemeAssignmentMock) server(t *testing.T, tc projectSchemeAssig
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	}))
+}
+
+// serveSwitch answers what a workflow scheme switch reads and the switch
+// itself, and reports whether the request was one of those. Every scheme
+// gives every issue type the same workflow, so a switch needs no status
+// mappings.
+func (m *projectSchemeAssignmentMock) serveSwitch(w http.ResponseWriter, r *http.Request, tc projectSchemeAssignmentCase, projectID string) bool {
+	scheme := func(id string) map[string]interface{} {
+		return map[string]interface{}{
+			"id": id, "name": "Scheme " + id, "version": map[string]interface{}{"id": "v-" + id, "versionNumber": 1},
+			"defaultWorkflow":        map[string]string{"id": "workflow-1", "name": "Workflow"},
+			"workflowsForIssueTypes": []interface{}{},
+		}
+	}
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/workflowscheme/read":
+		var body map[string][]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		m.mu.Lock()
+		current := m.current
+		m.mu.Unlock()
+		schemes := []interface{}{}
+		for _, id := range body["workflowSchemeIds"] {
+			schemes = append(schemes, scheme(id))
+		}
+		if slices.Contains(body["projectIds"], projectID) && current != "" {
+			schemes = append(schemes, scheme(current))
+		}
+		json.NewEncoder(w).Encode(schemes) //nolint:errcheck
+
+	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/issuetype/project":
+		json.NewEncoder(w).Encode([]map[string]string{{"id": "10001"}}) //nolint:errcheck
+
+	case r.Method == http.MethodPost && r.URL.Path == tc.switchPath:
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		target, _ := body["targetSchemeId"].(string)
+		if body["projectId"] != projectID || target == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		m.mu.Lock()
+		m.current = target
+		m.assigned = append(m.assigned, target)
+		m.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		return false
+	}
+	return true
 }
 
 func projectSchemeAssignmentConfig(tc projectSchemeAssignmentCase, projectID, schemeID string) string {
