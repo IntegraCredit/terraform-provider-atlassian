@@ -106,22 +106,6 @@ type workflowCreateResponse struct {
 	} `json:"workflows"`
 }
 
-type workflowAPIItem struct {
-	ID struct {
-		Name     string `json:"name"`
-		EntityID string `json:"entityId"`
-	} `json:"id"`
-	Description string `json:"description"`
-	Statuses    []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"statuses"`
-}
-
-type workflowSearchResponse struct {
-	Values []workflowAPIItem `json:"values"`
-}
-
 func (r *workflowResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_jira_workflow"
 }
@@ -641,12 +625,17 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// fetchWorkflow reads one workflow through the bulk read, POST /rest/api/3/workflows.
+// fetchWorkflow reads one workflow through the bulk read; see readWorkflow.
+func (r *workflowResource) fetchWorkflow(ctx context.Context, body workflowReadRequest) (*workflowReadItem, map[string]string, error) {
+	return readWorkflow(ctx, r.client, body)
+}
+
+// readWorkflow reads one workflow through the bulk read, POST /rest/api/3/workflows.
 // It returns nil when no workflow matches; Jira answers 404 then. It also
 // returns the map from status reference to status ID.
-func (r *workflowResource) fetchWorkflow(ctx context.Context, body workflowReadRequest) (*workflowReadItem, map[string]string, error) {
+func readWorkflow(ctx context.Context, client *atlassian.Client, body workflowReadRequest) (*workflowReadItem, map[string]string, error) {
 	var result workflowReadResponse
-	status, err := r.client.PostWithStatus(ctx, "/rest/api/3/workflows", body, &result, atlassian.Idempotent())
+	status, err := client.PostWithStatus(ctx, "/rest/api/3/workflows", body, &result, atlassian.Idempotent())
 	if err != nil {
 		return nil, nil, err
 	}

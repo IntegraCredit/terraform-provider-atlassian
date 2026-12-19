@@ -94,29 +94,6 @@ func (s *workflowMockState) get() (string, string, string, []string) {
 	return s.entityID, s.name, s.description, statusesCopy
 }
 
-func (s *workflowMockState) apiItem() map[string]interface{} {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	statusList := make([]map[string]interface{}, len(s.statuses))
-	for i, sid := range s.statuses {
-		statusList[i] = map[string]interface{}{
-			"id":              sid,
-			"statusReference": sid,
-			"name":            "Status " + sid,
-			"statusCategory":  "TODO",
-		}
-	}
-	return map[string]interface{}{
-		"id": map[string]interface{}{
-			"entityId": s.entityID,
-			"name":     s.name,
-		},
-		"description": s.description,
-		"statuses":    statusList,
-		"transitions": []interface{}{},
-	}
-}
-
 // serveWorkflowStatuses answers GET /rest/api/3/statuses with one status per requested ID.
 func serveWorkflowStatuses(w http.ResponseWriter, r *http.Request) {
 	ids := r.URL.Query()["id"]
@@ -193,21 +170,6 @@ func newWorkflowMockServer(state *workflowMockState) *httptest.Server {
 
 		case r.Method == "POST" && r.URL.Path == "/rest/api/3/workflows":
 			state.bulkRead(w, r)
-
-		// The data source still reads through the workflow search.
-		case r.Method == "GET" && r.URL.Path == "/rest/api/3/workflow/search":
-			entityID, _, _, _ := state.get()
-			if entityID == "" {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]interface{}{
-					"values": []interface{}{},
-				})
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"values": []interface{}{state.apiItem()},
-			})
 
 		case r.Method == "DELETE":
 			entityID, _, _, _ := state.get()

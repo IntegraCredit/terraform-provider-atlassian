@@ -170,8 +170,8 @@ Integration tests: create the parent resource first (never rely on built-in defa
 - Mock note: `screens` field values must be JSON integers (Go helper converts int64 → string)
 
 **workflow_data_source**
-- API: `GET /rest/api/3/workflow/search?workflowName={name}&expand=statuses`
-- Two not-found paths: API 404 (status code), and API 200 with name mismatch in values — both must be tested
+- API: `POST /rest/api/3/workflows` with `{"workflowNames": [name]}` (the bulk read the resource uses)
+- Two not-found paths: API 404 (status code), and API 200 with name mismatch in workflows — both must be tested
 
 **workflow_scheme_data_source**
 - API: `GET /rest/api/3/workflowscheme` (paginated via GetAllPages)

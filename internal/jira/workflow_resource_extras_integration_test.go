@@ -15,8 +15,8 @@ import (
 )
 
 // extrasTestConfig creates three statuses and a workflow with the given
-// top-level attributes, and transition 11 with the given event, or none when
-// it is empty.
+// top-level attributes, transition 11 with the given event, or none when it
+// is empty, and the data source that reads the workflow by name.
 func extrasTestConfig(name, description, attributes, event string) string {
 	eventLine := ""
 	if event != "" {
@@ -54,6 +54,10 @@ resource "atlassian_jira_workflow" "test" {
       to   = atlassian_jira_status.done.id
     }
   }
+}
+
+data "atlassian_jira_workflow" "test" {
+  name = atlassian_jira_workflow.test.name
 }
 `, name, description, attributes, eventLine)
 }
@@ -149,12 +153,14 @@ func checkChangeSummary(client *atlassian.Client, summary string) resource.TestC
 // configuration then plans no changes, and neither does an import. An update
 // with a change summary moves the property to another status and changes the
 // event, and Jira's history records the summary. Leaving status_properties
-// out keeps what Jira holds; leaving the event out removes it.
+// out keeps what Jira holds; leaving the event out removes it. The data
+// source reads the same properties and transitions.
 func TestIntegrationWorkflowResource_statusPropertiesAndEvents(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
 	description := fmt.Sprintf("Integration test workflow with status properties and events (run %s)", testutil.RunID())
 	const address = "atlassian_jira_workflow.test"
+	const data = "data.atlassian_jira_workflow.test"
 	const summary = "Lock issues in Done instead of In Progress"
 
 	client, err := testutil.SweepClient()
@@ -201,6 +207,10 @@ func TestIntegrationWorkflowResource_statusPropertiesAndEvents(t *testing.T) {
 					resource.TestCheckNoResourceAttr(address, "transitions.1.custom_issue_event_id"),
 					resource.TestCheckNoResourceAttr(address, "transitions.21.custom_issue_event_id"),
 					checkRawExtras(t, "atlassian_jira_status.doing", locked, map[string]string{"11": generic}),
+					resource.TestCheckResourceAttrPair(data, "id", address, "id"),
+					resource.TestCheckResourceAttr(data, "status_properties.%", "1"),
+					resource.TestCheckResourceAttr(data, "transitions.%", "3"),
+					resource.TestCheckResourceAttr(data, "transitions.11.custom_issue_event_id", generic),
 				),
 			},
 			{
