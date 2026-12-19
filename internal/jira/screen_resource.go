@@ -201,14 +201,19 @@ func (r *screenResource) ImportState(ctx context.Context, req resource.ImportSta
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// findScreenByID paginates GET /rest/api/3/screens and returns the screen with the given ID.
-// Returns (nil, http.StatusNotFound, nil) when the screen is not found after exhausting all pages.
+// findScreenByID reads the screen with the given ID through GET
+// /rest/api/3/screens, filtered to that ID.
+// Returns (nil, http.StatusNotFound, nil) when the screen is not found, or
+// when the ID is not a number, which Jira's filter refuses.
 func (r *screenResource) findScreenByID(ctx context.Context, id string) (*screenAPIResponse, int, error) {
+	if !numericIDPattern.MatchString(id) {
+		return nil, http.StatusNotFound, nil
+	}
 	startAt := 0
 	maxResults := 100
 
 	for {
-		apiPath := fmt.Sprintf("/rest/api/3/screens?maxResults=%d&startAt=%d", maxResults, startAt)
+		apiPath := fmt.Sprintf("/rest/api/3/screens?id=%s&maxResults=%d&startAt=%d", id, maxResults, startAt)
 
 		var page struct {
 			Values  []json.RawMessage `json:"values"`

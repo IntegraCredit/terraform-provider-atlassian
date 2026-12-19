@@ -342,9 +342,14 @@ func (r *issueTypeSchemeResource) ImportState(ctx context.Context, req resource.
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// findSchemeByID fetches all issue type schemes and returns the one with the given ID.
+// findSchemeByID reads the issue type scheme with the given ID through GET
+// /rest/api/3/issuetypescheme, filtered to that ID. An ID that is not a
+// number, which Jira's filter refuses, is not found.
 func (r *issueTypeSchemeResource) findSchemeByID(ctx context.Context, schemeID string) (*issueTypeSchemeAPIResponse, bool, error) {
-	allValues, err := r.client.GetAllPages(ctx, "/rest/api/3/issuetypescheme")
+	if !numericIDPattern.MatchString(schemeID) {
+		return nil, false, nil
+	}
+	allValues, err := r.client.GetAllPages(ctx, "/rest/api/3/issuetypescheme?id="+schemeID)
 	if err != nil {
 		return nil, false, err
 	}

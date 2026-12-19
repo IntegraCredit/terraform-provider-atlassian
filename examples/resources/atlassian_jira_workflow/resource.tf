@@ -10,6 +10,11 @@ resource "atlassian_jira_workflow" "example" {
     atlassian_jira_status.canceled.id,
   ]
 
+  # Issues in Done cannot be edited. Statuses left out have no properties.
+  status_properties = {
+    (atlassian_jira_status.done.id) = { "jira.issue.editable" = "false" }
+  }
+
   transitions = {
     "1" = {
       name = "Create"
@@ -32,11 +37,15 @@ resource "atlassian_jira_workflow" "example" {
       to   = atlassian_jira_status.to_do.id
     }
 
+    # Fires Jira's Issue Resolved event in place of the Generic Event, so the
+    # notification scheme's recipients for it are notified. Event IDs are
+    # listed by GET /rest/api/3/events.
     "31" = {
-      name = "Done"
-      type = "DIRECTED"
-      from = [atlassian_jira_status.in_progress.id]
-      to   = atlassian_jira_status.done.id
+      name                  = "Done"
+      type                  = "DIRECTED"
+      from                  = [atlassian_jira_status.in_progress.id]
+      to                    = atlassian_jira_status.done.id
+      custom_issue_event_id = "4"
       actions = [{
         rule_key   = "system:update-field"
         parameters = { field = "resolution", value = "10000", mode = "replace" }
@@ -64,6 +73,17 @@ import {
 resource "atlassian_jira_workflow" "development" {
   name     = "Development Workflow"
   statuses = ["10000", "3", "10001"]
+
+  # Jira's workflow history shows this with the version the update makes.
+  change_summary = "Remove the Review status"
+
+  # This change removes status "10002" from the workflow, which projects use,
+  # so the issues in it move to "3". Each removed status needs an entry, even
+  # one no issue is in. Remove status_mappings once the change is applied.
+  status_mappings = [{
+    old_status_id = "10002"
+    new_status_id = "3"
+  }]
 
   transitions = {
     "1" = {
