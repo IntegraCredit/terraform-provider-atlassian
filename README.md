@@ -100,6 +100,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_project_field_scheme` | Project ↔ field scheme association |
 | `atlassian_jira_priority` | Issue priority |
 | `atlassian_jira_priority_scheme` | Priority scheme: its priorities and projects |
+| `atlassian_jira_resolution` | Issue resolution |
 | `atlassian_confluence_space` | Confluence space |
 | `atlassian_confluence_space_permission` | Confluence space permission |
 
@@ -124,6 +125,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_field_scheme` | Look up a field scheme by name, with its fields |
 | `atlassian_jira_priority` | Look up an issue priority by name |
 | `atlassian_jira_priority_scheme` | Look up a priority scheme by name, with its priorities and projects |
+| `atlassian_jira_resolution` | Look up an issue resolution by name |
 | `atlassian_confluence_space` | Look up a Confluence space by key |
 
 ## Development
