@@ -27,11 +27,15 @@ const (
 
 // lockConflictMessages are the error messages of Jira's 409s for a change
 // refused because another one was in progress: a configuration change that
-// could not get its lock, and a change that moves issues while another
-// change is moving issues on the site. Jira applied nothing in either case.
+// could not get its lock; a change that moves issues while another change is
+// moving issues on the site; and a change that starts a task, such as a
+// project's workflow scheme switch, while another task runs, which Jira
+// answers with the other task's ID in conflictingTaskId. Jira applied nothing
+// in any of these cases.
 var lockConflictMessages = []string{
 	"Failed to acquire lock",
 	"An existing migration is currently in progress",
+	"Another task is currently running",
 }
 
 // backoff returns how long Do waits before it sends a request again after a
