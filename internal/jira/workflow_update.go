@@ -25,10 +25,12 @@ type workflowUpdateRequest struct {
 // with it: a status, transition, layout or rule ID left out is removed or reset.
 // Jira ignores a name here, so the update cannot rename a workflow. The status
 // mappings move issues out of the statuses an update removes; Jira needs them
-// only when projects use the workflow.
+// only when projects use the workflow. The change summary is shown against the
+// new version in the workflow's history.
 type workflowUpdateItem struct {
 	ID                              string                       `json:"id"`
 	Description                     string                       `json:"description"`
+	ChangeSummary                   string                       `json:"changeSummary,omitempty"`
 	Version                         workflowVersionAPI           `json:"version"`
 	StartPointLayout                json.RawMessage              `json:"startPointLayout,omitempty"`
 	LoopedTransitionContainerLayout json.RawMessage              `json:"loopedTransitionContainerLayout,omitempty"`
@@ -99,17 +101,26 @@ func (e workflowValidationError) String() string {
 	return fmt.Sprintf("%s (%s %s)", s, e.Type, e.Code)
 }
 
+// workflowStatusProperties are the properties of a workflow's statuses, by
+// status ID. Manage is false when the configuration leaves them out, and the
+// workflow keeps the properties Jira holds.
+type workflowStatusProperties struct {
+	Manage     bool
+	ByStatusID map[string]map[string]string
+}
+
 // newWorkflowUpdateRequest builds the update that gives the live workflow the
-// planned description, statuses and transitions. Because Jira replaces the
-// whole workflow, the request also carries over, from the live workflow, what
-// the provider does not manage: the diagram layout and the ports of arrows
-// that stay, status properties and approvals, transition events, screen
-// rules screen_id cannot manage, and the IDs of rules that stay in place,
+// planned description, statuses, status properties and transitions. Because
+// Jira replaces the whole workflow, the request also carries over, from the
+// live workflow, what the provider does not manage: the diagram layout and the
+// ports of arrows that stay, status approvals, status properties when the
+// configuration leaves them out, and the IDs of rules that stay in place,
 // including a transition screen's. statuses are the planned statuses in
 // order, as GET /rest/api/3/statuses returns them; liveIDs maps the live
 // workflow's status references to status IDs.
 func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string, description string,
-	statuses []statusAPIItem, transitions map[string]workflowTransitionValue) workflowUpdateRequest {
+	statuses []statusAPIItem, properties workflowStatusProperties,
+	transitions map[string]workflowTransitionValue) workflowUpdateRequest {
 	liveStatuses := make(map[string]workflowStatusAPI, len(live.Statuses))
 	for _, s := range live.Statuses {
 		liveStatuses[statusIDFor(liveIDs, s.StatusReference)] = s
@@ -120,12 +131,18 @@ func newWorkflowUpdateRequest(live *workflowReadItem, liveIDs map[string]string,
 	for i, s := range statuses {
 		statusDefs[i] = workflowStatusDefinition(s)
 		ws := workflowStatusAPI{StatusReference: s.ID, Properties: json.RawMessage(`{}`)}
-		if prev, ok := liveStatuses[s.ID]; ok {
+		prev, hasPrev := liveStatuses[s.ID]
+		if hasPrev {
 			ws.Layout = rawOrNil(prev.Layout)
+			ws.ApprovalConfiguration = rawOrNil(prev.ApprovalConfiguration)
+		}
+		switch {
+		case properties.Manage:
+			ws.Properties = statusPropertiesJSON(properties.ByStatusID[s.ID])
+		case hasPrev:
 			if props := rawOrNil(prev.Properties); props != nil {
 				ws.Properties = props
 			}
-			ws.ApprovalConfiguration = rawOrNil(prev.ApprovalConfiguration)
 		}
 		workflowStatuses[i] = ws
 	}
@@ -192,69 +209,53 @@ func transitionToAPI(id string, t workflowTransitionValue, prev *workflowTransit
 	}
 
 	api := workflowTransitionAPI{
-		ID:          id,
-		Name:        t.Name,
-		Description: t.Description,
-		Type:        t.Type,
-		Links:       transitionLinksToAPI(t.From, prev, liveIDs),
-		Conditions:  conditionGroup1ToAPI(t.Conditions, prevConditions),
-		Validators:  rulesToAPI(t.Validators, prevValidators),
-		Actions:     rulesToAPI(t.Actions, prevActions),
-		Triggers:    rulesToAPI(t.Triggers, prevTriggers),
-		Properties:  stringMapOrEmpty(t.Properties),
+		ID:                 id,
+		Name:               t.Name,
+		Description:        t.Description,
+		Type:               t.Type,
+		Links:              transitionLinksToAPI(t.From, prev, liveIDs),
+		Conditions:         conditionGroupToAPI(conditionGroupFromObject(t.Conditions), prevConditions),
+		Validators:         rulesToAPI(t.Validators, prevValidators),
+		Actions:            rulesToAPI(t.Actions, prevActions),
+		Triggers:           rulesToAPI(t.Triggers, prevTriggers),
+		Properties:         stringMapOrEmpty(t.Properties),
+		TransitionScreen:   transitionScreenToAPI(t.ScreenID, t.ScreenRule, prev),
+		CustomIssueEventID: t.CustomIssueEventID,
 	}
 	if t.To != nil {
 		api.ToStatusReference = *t.To
 	}
-	api.TransitionScreen = transitionScreenToAPI(t.ScreenID, prev)
-	if prev != nil {
-		api.CustomIssueEventID = rawOrNil(prev.CustomIssueEventID)
-	}
 	return api
 }
 
-// transitionScreenToAPI returns the screen rule that shows screenID. It
-// starts from the live transition's screen rule, keeping its ID and its other
-// parameters, as for other rules that stay. With no screenID, it keeps a live
-// screen rule screen_id cannot manage, as Jira holds it, and otherwise
-// returns no rule. Update only sends such a rule when the configuration
-// leaves out transitions; unmanagedTransitionScreens stops it otherwise.
-func transitionScreenToAPI(screenID *string, prev *workflowTransitionAPI) json.RawMessage {
+// transitionScreenToAPI returns the screen rule of a transition: one that
+// shows screenID, the app's screenRule, or none when both are nil. A rule
+// with the key of the live transition's screen rule keeps that rule's ID, as
+// other rules that stay do. A Jira screen also keeps the live rule's other
+// parameters, which screen_id does not set.
+func transitionScreenToAPI(screenID *string, screenRule *workflowRuleValue, prev *workflowTransitionAPI) json.RawMessage {
 	var live *workflowRuleAPI
 	if prev != nil {
 		live, _ = transitionScreenRule(prev.TransitionScreen)
 	}
-	if screenID == nil {
-		if live != nil && !managedTransitionScreen(live) {
-			return rawOrNil(prev.TransitionScreen)
+	var rule workflowRuleAPI
+	switch {
+	case screenID != nil:
+		rule = workflowRuleAPI{RuleKey: transitionScreenRuleKey, Parameters: map[string]string{}}
+		if live != nil && live.RuleKey == transitionScreenRuleKey {
+			maps.Copy(rule.Parameters, live.Parameters)
 		}
+		rule.Parameters["screenId"] = *screenID
+	case screenRule != nil:
+		rule = workflowRuleAPI{RuleKey: screenRule.RuleKey, Parameters: stringMapOrEmpty(screenRule.Parameters)}
+	default:
 		return nil
 	}
-	rule := workflowRuleAPI{RuleKey: transitionScreenRuleKey, Parameters: map[string]string{}}
-	if live != nil && live.RuleKey == transitionScreenRuleKey {
+	if live != nil && live.RuleKey == rule.RuleKey {
 		rule.ID = live.ID
-		maps.Copy(rule.Parameters, live.Parameters)
 	}
-	rule.Parameters["screenId"] = *screenID
 	raw, _ := json.Marshal(rule) //nolint:errchkjson // a struct of strings always encodes
 	return raw
-}
-
-// unmanagedTransitionScreens lists the live transitions the planned
-// transitions keep whose screen rule screen_id cannot manage. Such a rule
-// reads as no screen, so a plan that sets transitions would not show it.
-func unmanagedTransitionScreens(live []workflowTransitionAPI, planned map[string]workflowTransitionValue) []string {
-	var found []string
-	for _, t := range live {
-		if _, kept := planned[t.ID]; !kept {
-			continue
-		}
-		rule, err := transitionScreenRule(t.TransitionScreen)
-		if err == nil && rule != nil && !managedTransitionScreen(rule) {
-			found = append(found, fmt.Sprintf("transition %q (%s), rule %s", t.Name, t.ID, rule.RuleKey))
-		}
-	}
-	return found
 }
 
 // transitionLinksToAPI returns one link per status the transition starts
@@ -315,7 +316,10 @@ func conditionGroupAt(groups []workflowConditionGroupAPI, i int) *workflowCondit
 	return nil
 }
 
-func conditionGroup1ToAPI(g *workflowConditionGroup1, prev *workflowConditionGroupAPI) *workflowConditionGroupAPI {
+// conditionGroupToAPI converts a condition group and the groups nested in
+// it. prev is the live group in the same place, whose rules lend their IDs to
+// rules that stay; nil for a new one.
+func conditionGroupToAPI(g *workflowConditionGroup, prev *workflowConditionGroupAPI) *workflowConditionGroupAPI {
 	if g == nil {
 		return nil
 	}
@@ -325,31 +329,10 @@ func conditionGroup1ToAPI(g *workflowConditionGroup1, prev *workflowConditionGro
 		prevRules, prevGroups = prev.Conditions, prev.ConditionGroups
 	}
 	groups := make([]workflowConditionGroupAPI, len(g.Groups))
-	for i, sub := range g.Groups {
-		groups[i] = conditionGroup2ToAPI(sub, conditionGroupAt(prevGroups, i))
+	for i := range g.Groups {
+		groups[i] = *conditionGroupToAPI(&g.Groups[i], conditionGroupAt(prevGroups, i))
 	}
 	return &workflowConditionGroupAPI{Operation: g.Operation, Conditions: rulesToAPI(g.Rules, prevRules), ConditionGroups: groups}
-}
-
-func conditionGroup2ToAPI(g workflowConditionGroup2, prev *workflowConditionGroupAPI) workflowConditionGroupAPI {
-	var prevRules []workflowRuleAPI
-	var prevGroups []workflowConditionGroupAPI
-	if prev != nil {
-		prevRules, prevGroups = prev.Conditions, prev.ConditionGroups
-	}
-	groups := make([]workflowConditionGroupAPI, len(g.Groups))
-	for i, sub := range g.Groups {
-		var prevSubRules []workflowRuleAPI
-		if p := conditionGroupAt(prevGroups, i); p != nil {
-			prevSubRules = p.Conditions
-		}
-		groups[i] = workflowConditionGroupAPI{
-			Operation:       sub.Operation,
-			Conditions:      rulesToAPI(sub.Rules, prevSubRules),
-			ConditionGroups: []workflowConditionGroupAPI{},
-		}
-	}
-	return workflowConditionGroupAPI{Operation: g.Operation, Conditions: rulesToAPI(g.Rules, prevRules), ConditionGroups: groups}
 }
 
 // compareTransitionIDs orders transition IDs as numbers. Jira's are numeric;
@@ -366,6 +349,13 @@ func compareTransitionIDs(a, b string) int {
 		return 1
 	}
 	return strings.Compare(a, b)
+}
+
+// statusPropertiesJSON encodes a status's properties for the API: an empty
+// object when it has none.
+func statusPropertiesJSON(properties map[string]string) json.RawMessage {
+	raw, _ := json.Marshal(stringMapOrEmpty(properties)) //nolint:errchkjson // a map of strings always encodes
+	return raw
 }
 
 // rawOrNil returns nil for an absent, null or empty JSON object, so the

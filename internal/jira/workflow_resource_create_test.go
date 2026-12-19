@@ -187,28 +187,42 @@ func createWorkflow(t *testing.T, r *workflowResource, name, description string,
 
 func createWorkflowWithTransitions(t *testing.T, r *workflowResource, name, description string, statusIDs []string, transitions types.Map) resource.CreateResponse {
 	t.Helper()
-	ctx := context.Background()
+	return runCreate(t, r, plannedWorkflow(t, name, description, statusIDs, transitions))
+}
 
-	var schemaResp resource.SchemaResponse
-	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
-	tfType := schemaResp.Schema.Type().TerraformType(ctx)
-
-	statuses, diags := types.ListValueFrom(ctx, types.StringType, statusIDs)
+// plannedWorkflow is a create's plan for a workflow with the given statuses
+// and transitions, and nothing else configured.
+func plannedWorkflow(t *testing.T, name, description string, statusIDs []string, transitions types.Map) workflowResourceModel {
+	t.Helper()
+	statuses, diags := types.ListValueFrom(context.Background(), types.StringType, statusIDs)
 	if diags.HasError() {
 		t.Fatalf("building statuses: %v", diags)
 	}
-
-	plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(tfType, nil)}
-	diags = plan.Set(ctx, &workflowResourceModel{
+	return workflowResourceModel{
 		ID:             types.StringUnknown(),
 		Name:           types.StringValue(name),
 		Description:    types.StringValue(description),
 		Statuses:       statuses,
 		Transitions:    transitions,
 		StatusMappings: types.SetNull(workflowStatusMappingObjectType()),
-		Version:        types.ObjectUnknown(workflowVersionAttrTypes),
-	})
-	if diags.HasError() {
+		// Left out of the configuration, so unknown in a create's plan.
+		StatusProperties: types.MapUnknown(statusPropertiesType),
+		ChangeSummary:    types.StringNull(),
+		Version:          types.ObjectUnknown(workflowVersionAttrTypes),
+	}
+}
+
+// runCreate runs the resource's Create with the given plan.
+func runCreate(t *testing.T, r *workflowResource, model workflowResourceModel) resource.CreateResponse {
+	t.Helper()
+	ctx := context.Background()
+
+	var schemaResp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+	tfType := schemaResp.Schema.Type().TerraformType(ctx)
+
+	plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(tfType, nil)}
+	if diags := plan.Set(ctx, &model); diags.HasError() {
 		t.Fatalf("building plan: %v", diags)
 	}
 
@@ -360,13 +374,12 @@ func TestWorkflowResourceCreate_StoredDifferently(t *testing.T) {
 	r := &workflowResource{client: mock.client(t)}
 
 	start := newTransition("Start", "DIRECTED", []string{"10000"}, "10001")
-	start.Conditions = &workflowConditionGroup1{
+	start.Conditions = conditionsValue(t, &workflowConditionGroup{
 		Operation: "ALL",
 		Rules: []workflowRuleValue{{
 			RuleKey: "system:restrict-issue-transition", Parameters: map[string]string{"permissionKeys": "TRANSITION_ISSUES"},
 		}},
-		Groups: []workflowConditionGroup2{},
-	}
+	})
 	planned, err := workflowTransitionsMapValue(context.Background(), map[string]workflowTransitionValue{
 		"1":  newTransition("Create", "INITIAL", []string{}, "10000"),
 		"11": start,
@@ -388,7 +401,7 @@ func TestWorkflowResourceCreate_StoredDifferently(t *testing.T) {
 	if diags := resp.State.GetAttribute(context.Background(), path.Root("transitions"), &transitions); diags.HasError() {
 		t.Fatalf("reading transitions: %v", diags)
 	}
-	if got := transitions["11"].Conditions.Rules[0].Parameters; !maps.Equal(got, restrictParameters("TRANSITION_ISSUES")) {
+	if got := conditionGroupFromObject(transitions["11"].Conditions).Rules[0].Parameters; !maps.Equal(got, restrictParameters("TRANSITION_ISSUES")) {
 		t.Errorf("state parameters = %v, want the ones Jira stores", got)
 	}
 	var id string
@@ -409,10 +422,39 @@ var createTransitionsStatuses = map[string]map[string]interface{}{
 // newTransition is a transition with the schema's empty defaults.
 func newTransition(name, transitionType string, from []string, to string) workflowTransitionValue {
 	return workflowTransitionValue{
-		Name: name, Type: transitionType, From: from, To: strPtr(to),
+		Name: name, Type: transitionType, From: from, To: strPtr(to), Conditions: noConditions(),
 		Validators: []workflowRuleValue{}, Actions: []workflowRuleValue{}, Triggers: []workflowRuleValue{},
 		Properties: map[string]string{},
 	}
+}
+
+// noConditions is a transition's conditions when it has none.
+func noConditions() types.Object {
+	return types.ObjectNull(conditionGroupObjectType(1).AttrTypes)
+}
+
+// conditionsValue is a transition's conditions as a Terraform value. Groups
+// and rules left nil get the schema's empty defaults.
+func conditionsValue(t *testing.T, g *workflowConditionGroup) types.Object {
+	t.Helper()
+	var withDefaults func(g workflowConditionGroup) workflowConditionGroup
+	withDefaults = func(g workflowConditionGroup) workflowConditionGroup {
+		if g.Rules == nil {
+			g.Rules = []workflowRuleValue{}
+		}
+		groups := make([]workflowConditionGroup, len(g.Groups))
+		for i, sub := range g.Groups {
+			groups[i] = withDefaults(sub)
+		}
+		g.Groups = groups
+		return g
+	}
+	group := withDefaults(*g)
+	value, err := conditionGroupObject(&group, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
 }
 
 func restrictRule(permission string) workflowRuleValue {
@@ -430,15 +472,15 @@ func plannedTransitions(t *testing.T) types.Map {
 	create.Properties = map[string]string{"jira.i18n.title": "common.forms.create"}
 
 	start := newTransition("Start", "DIRECTED", []string{"10000"}, "10001")
-	start.Conditions = &workflowConditionGroup1{
+	start.Conditions = conditionsValue(t, &workflowConditionGroup{
 		Operation: "ALL",
 		Rules:     []workflowRuleValue{restrictRule("TRANSITION_ISSUES")},
-		Groups: []workflowConditionGroup2{{
+		Groups: []workflowConditionGroup{{
 			Operation: "ANY",
 			Rules:     []workflowRuleValue{restrictRule("RESOLVE_ISSUES")},
-			Groups:    []workflowConditionGroup3{{Operation: "ALL", Rules: []workflowRuleValue{restrictRule("CLOSE_ISSUES")}}},
+			Groups:    []workflowConditionGroup{{Operation: "ALL", Rules: []workflowRuleValue{restrictRule("CLOSE_ISSUES")}}},
 		}},
-	}
+	})
 
 	finish := newTransition("Finish", "DIRECTED", []string{"10001", "10000"}, "10002")
 	finish.Actions = []workflowRuleValue{{RuleKey: "system:update-field", Parameters: map[string]string{"field": "resolution", "value": "10000", "mode": "replace"}}}

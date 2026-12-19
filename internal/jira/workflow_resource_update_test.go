@@ -337,7 +337,7 @@ func addMergedStatus(t *testing.T) func(m *workflowResourceModel, tr map[string]
 		tr["11"] = open
 
 		tr["41"] = workflowTransitionValue{
-			Name: "Merge", Type: "DIRECTED", From: []string{"10002"}, To: strPtr("10200"),
+			Name: "Merge", Type: "DIRECTED", From: []string{"10002"}, To: strPtr("10200"), Conditions: noConditions(),
 			Validators: []workflowRuleValue{}, Actions: []workflowRuleValue{}, Triggers: []workflowRuleValue{},
 			Properties: map[string]string{},
 		}

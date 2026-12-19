@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/objectvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapdefault"
@@ -32,9 +34,10 @@ var numericIDPattern = regexp.MustCompile(`^[0-9]+$`)
 const transitionScreenRuleKey = "system:transition-screen"
 
 // maxConditionDepth is how many levels of condition groups the schema holds:
-// a transition's own group, the groups in it, and the groups in those.
-// Jira itself sets no limit, but a schema cannot refer to itself.
-const maxConditionDepth = 3
+// a transition's own group and four levels of groups nested in it. Jira
+// itself sets no limit, but a schema cannot refer to itself, so reading a
+// workflow nested deeper fails.
+const maxConditionDepth = 5
 
 type workflowConditionGroupValidator struct{}
 
@@ -123,7 +126,7 @@ type workflowTransitionAPI struct {
 	Triggers           []workflowRuleAPI           `json:"triggers"`
 	Properties         map[string]string           `json:"properties"`
 	TransitionScreen   json.RawMessage             `json:"transitionScreen,omitempty"`
-	CustomIssueEventID json.RawMessage             `json:"customIssueEventId,omitempty"`
+	CustomIssueEventID *string                     `json:"customIssueEventId,omitempty"`
 }
 
 // workflowTransitionLinkAPI is one status a transition starts from, with the
@@ -154,18 +157,23 @@ type workflowConditionGroupAPI struct {
 // types: a nil pointer becomes null, so every slice and map here is non-nil
 // to match the schema's empty defaults.
 
+// workflowTransitionValue is one transition. Its conditions are a Terraform
+// object, because each level of condition groups has a type of its own;
+// conditionGroupObject and conditionGroupFromObject convert them.
 type workflowTransitionValue struct {
-	Name        string                   `tfsdk:"name"`
-	Description string                   `tfsdk:"description"`
-	Type        string                   `tfsdk:"type"`
-	From        []string                 `tfsdk:"from"`
-	To          *string                  `tfsdk:"to"`
-	Conditions  *workflowConditionGroup1 `tfsdk:"conditions"`
-	Validators  []workflowRuleValue      `tfsdk:"validators"`
-	Actions     []workflowRuleValue      `tfsdk:"actions"`
-	Triggers    []workflowRuleValue      `tfsdk:"triggers"`
-	Properties  map[string]string        `tfsdk:"properties"`
-	ScreenID    *string                  `tfsdk:"screen_id"`
+	Name               string              `tfsdk:"name"`
+	Description        string              `tfsdk:"description"`
+	Type               string              `tfsdk:"type"`
+	From               []string            `tfsdk:"from"`
+	To                 *string             `tfsdk:"to"`
+	Conditions         types.Object        `tfsdk:"conditions"`
+	Validators         []workflowRuleValue `tfsdk:"validators"`
+	Actions            []workflowRuleValue `tfsdk:"actions"`
+	Triggers           []workflowRuleValue `tfsdk:"triggers"`
+	Properties         map[string]string   `tfsdk:"properties"`
+	ScreenID           *string             `tfsdk:"screen_id"`
+	ScreenRule         *workflowRuleValue  `tfsdk:"screen_rule"`
+	CustomIssueEventID *string             `tfsdk:"custom_issue_event_id"`
 }
 
 type workflowRuleValue struct {
@@ -173,24 +181,12 @@ type workflowRuleValue struct {
 	Parameters map[string]string `tfsdk:"parameters"`
 }
 
-// workflowConditionGroup1 is a transition's own condition group.
-type workflowConditionGroup1 struct {
-	Operation string                    `tfsdk:"operation"`
-	Rules     []workflowRuleValue       `tfsdk:"rules"`
-	Groups    []workflowConditionGroup2 `tfsdk:"groups"`
-}
-
-// workflowConditionGroup2 is a group inside the transition's group.
-type workflowConditionGroup2 struct {
-	Operation string                    `tfsdk:"operation"`
-	Rules     []workflowRuleValue       `tfsdk:"rules"`
-	Groups    []workflowConditionGroup3 `tfsdk:"groups"`
-}
-
-// workflowConditionGroup3 is the deepest group the schema holds.
-type workflowConditionGroup3 struct {
-	Operation string              `tfsdk:"operation"`
-	Rules     []workflowRuleValue `tfsdk:"rules"`
+// workflowConditionGroup is a condition group at any level: its rules and
+// the groups nested in it.
+type workflowConditionGroup struct {
+	Operation string
+	Rules     []workflowRuleValue
+	Groups    []workflowConditionGroup
 }
 
 type workflowVersionValue struct {
@@ -334,14 +330,47 @@ func workflowTransitionsAttribute() schema.MapNestedAttribute {
 				},
 				"screen_id": schema.StringAttribute{
 					Description: "The ID of the screen shown when the transition is made, for example to " +
-						"collect fields. Leave it out for no screen: when `transitions` is set, a transition " +
-						"that has a screen in Jira loses it on the next update. With `transitions` left out, " +
-						"screens stay as Jira holds them. A screen rule other than `system:transition-screen` " +
-						"reads as no screen. It is kept as Jira holds it when `transitions` is left out, and " +
-						"an update that sets `transitions` stops with an error.",
+						"collect fields. Leave it and `screen_rule` out for no screen: when `transitions` is " +
+						"set, a transition that has a screen in Jira loses it on the next update. With " +
+						"`transitions` left out, screens stay as Jira holds them.",
 					Optional: true,
 					Validators: []validator.String{stringvalidator.RegexMatches(numericIDPattern,
 						"must be a screen ID: digits only")},
+				},
+				"screen_rule": schema.SingleNestedAttribute{
+					Description: "A screen rule from a Forge or Connect app, which asks for input when the " +
+						"transition is made, in place of a Jira screen. A screen rule other than " +
+						"`system:transition-screen` is read into it. It cannot be set with `screen_id`, which " +
+						"names a Jira screen. Leave both out for no screen: when `transitions` is set, a " +
+						"transition that has an app's screen rule in Jira loses it on the next update.",
+					Optional: true,
+					Attributes: map[string]schema.Attribute{
+						"rule_key": schema.StringAttribute{
+							Description: "The rule's key, as the app defines it. For a Jira screen, set " +
+								"`screen_id` instead of `system:transition-screen`.",
+							Required:   true,
+							Validators: []validator.String{stringvalidator.NoneOf(transitionScreenRuleKey)},
+						},
+						"parameters": schema.MapAttribute{
+							Description: "The rule's parameters, exactly as Jira stores them. Defaults to none.",
+							ElementType: types.StringType,
+							Optional:    true,
+							Computed:    true,
+							Default:     mapdefault.StaticValue(types.MapValueMust(types.StringType, emptyStringMapDefault())),
+						},
+					},
+					Validators: []validator.Object{
+						objectvalidator.ConflictsWith(path.MatchRelative().AtParent().AtName("screen_id")),
+					},
+				},
+				"custom_issue_event_id": schema.StringAttribute{
+					Description: "The ID of the event the transition fires in place of Jira's default, for " +
+						"a notification scheme to act on. Leave it out for the default: when `transitions` " +
+						"is set, a transition that fires another event in Jira goes back to the default on " +
+						"the next update. With `transitions` left out, events stay as Jira holds them.",
+					Optional: true,
+					Validators: []validator.String{stringvalidator.RegexMatches(numericIDPattern,
+						"must be an event ID: digits only")},
 				},
 			},
 		},
@@ -383,6 +412,25 @@ func workflowStatusesFromAPI(item workflowReadItem, ids map[string]string) []str
 	return statuses
 }
 
+// workflowStatusPropertiesFromAPI returns the properties of a workflow's
+// statuses by status ID. A status with no properties is left out.
+func workflowStatusPropertiesFromAPI(item workflowReadItem, ids map[string]string) (map[string]map[string]string, error) {
+	properties := map[string]map[string]string{}
+	for _, s := range item.Statuses {
+		if rawOrNil(s.Properties) == nil {
+			continue
+		}
+		var values map[string]string
+		if err := json.Unmarshal(s.Properties, &values); err != nil {
+			return nil, fmt.Errorf("decoding the properties of status %s: %w", s.StatusReference, err)
+		}
+		if len(values) > 0 {
+			properties[statusIDFor(ids, s.StatusReference)] = values
+		}
+	}
+	return properties, nil
+}
+
 // workflowTransitionsFromAPI converts a workflow's transitions to Terraform
 // values keyed by transition ID.
 func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (map[string]workflowTransitionValue, error) {
@@ -392,7 +440,7 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 			return nil, fmt.Errorf("workflow %q has two transitions with ID %q", item.Name, t.ID)
 		}
 
-		conditions, err := conditionGroup1FromAPI(t.Conditions)
+		conditions, err := conditionGroupObject(conditionGroupFromAPI(t.Conditions), 1)
 		if err != nil {
 			return nil, fmt.Errorf("transition %q (%s): %w", t.Name, t.ID, err)
 		}
@@ -415,40 +463,49 @@ func workflowTransitionsFromAPI(item workflowReadItem, ids map[string]string) (m
 			to = &id
 		}
 
-		screenID, err := transitionScreenFromAPI(t.TransitionScreen)
+		screenID, screenRule, err := transitionScreenFromAPI(t.TransitionScreen)
 		if err != nil {
 			return nil, fmt.Errorf("transition %q (%s): %w", t.Name, t.ID, err)
 		}
 
+		var event *string
+		if t.CustomIssueEventID != nil && *t.CustomIssueEventID != "" {
+			event = t.CustomIssueEventID
+		}
+
 		transitions[t.ID] = workflowTransitionValue{
-			Name:        t.Name,
-			Description: t.Description,
-			Type:        t.Type,
-			From:        from,
-			To:          to,
-			Conditions:  conditions,
-			Validators:  rulesFromAPI(t.Validators),
-			Actions:     rulesFromAPI(t.Actions),
-			Triggers:    rulesFromAPI(t.Triggers),
-			Properties:  stringMapOrEmpty(t.Properties),
-			ScreenID:    screenID,
+			Name:               t.Name,
+			Description:        t.Description,
+			Type:               t.Type,
+			From:               from,
+			To:                 to,
+			Conditions:         conditions,
+			Validators:         rulesFromAPI(t.Validators),
+			Actions:            rulesFromAPI(t.Actions),
+			Triggers:           rulesFromAPI(t.Triggers),
+			Properties:         stringMapOrEmpty(t.Properties),
+			ScreenID:           screenID,
+			ScreenRule:         screenRule,
+			CustomIssueEventID: event,
 		}
 	}
 	return transitions, nil
 }
 
-// transitionScreenFromAPI returns the ID of the screen a transition shows, or
-// nil when it shows none. A screen rule screen_id cannot manage, with another
-// key or no screen, also reads as nil: Read cannot tell whether the
-// configuration sets transitions. Update refuses such a rule when it does,
-// and keeps it as Jira holds it when it does not.
-func transitionScreenFromAPI(raw json.RawMessage) (*string, error) {
+// transitionScreenFromAPI returns the ID of the Jira screen a transition
+// shows, or the app's screen rule it uses instead; both are nil when it shows
+// no screen. A system:transition-screen rule that names no screen reads as an
+// app's rule would, so that an update sends it back as Jira holds it.
+func transitionScreenFromAPI(raw json.RawMessage) (*string, *workflowRuleValue, error) {
 	rule, err := transitionScreenRule(raw)
-	if err != nil || !managedTransitionScreen(rule) {
-		return nil, err
+	if err != nil || rule == nil {
+		return nil, nil, err
 	}
-	id := rule.Parameters["screenId"]
-	return &id, nil
+	if managedTransitionScreen(rule) {
+		id := rule.Parameters["screenId"]
+		return &id, nil, nil
+	}
+	return nil, &workflowRuleValue{RuleKey: rule.RuleKey, Parameters: stringMapOrEmpty(rule.Parameters)}, nil
 }
 
 // managedTransitionScreen reports whether a screen rule is one screen_id
@@ -492,32 +549,127 @@ func conditionGroupEmpty(g *workflowConditionGroupAPI) bool {
 	return g == nil || (len(g.Conditions) == 0 && len(g.ConditionGroups) == 0)
 }
 
-func conditionGroup1FromAPI(g *workflowConditionGroupAPI) (*workflowConditionGroup1, error) {
+// conditionGroupFromAPI returns a transition's conditions, or nil when it has
+// none: no group, or one with no rules and no groups.
+func conditionGroupFromAPI(g *workflowConditionGroupAPI) *workflowConditionGroup {
 	if conditionGroupEmpty(g) {
-		return nil, nil
+		return nil
 	}
-	groups := make([]workflowConditionGroup2, len(g.ConditionGroups))
-	for i, sub := range g.ConditionGroups {
-		v, err := conditionGroup2FromAPI(sub)
-		if err != nil {
-			return nil, err
-		}
-		groups[i] = v
-	}
-	return &workflowConditionGroup1{Operation: g.Operation, Rules: rulesFromAPI(g.Conditions), Groups: groups}, nil
+	group := conditionGroupValueFromAPI(*g)
+	return &group
 }
 
-func conditionGroup2FromAPI(g workflowConditionGroupAPI) (workflowConditionGroup2, error) {
-	groups := make([]workflowConditionGroup3, len(g.ConditionGroups))
+func conditionGroupValueFromAPI(g workflowConditionGroupAPI) workflowConditionGroup {
+	groups := make([]workflowConditionGroup, len(g.ConditionGroups))
 	for i, sub := range g.ConditionGroups {
-		if len(sub.ConditionGroups) > 0 {
-			return workflowConditionGroup2{}, fmt.Errorf(
+		groups[i] = conditionGroupValueFromAPI(sub)
+	}
+	return workflowConditionGroup{Operation: g.Operation, Rules: rulesFromAPI(g.Conditions), Groups: groups}
+}
+
+// conditionGroupObjectType is the type of a condition group at the given
+// level, 1 being the transition's own group, taken from the schema.
+func conditionGroupObjectType(level int) types.ObjectType {
+	return schema.NestedAttributeObject{Attributes: workflowConditionGroupAttributes(level)}.Type().(types.ObjectType)
+}
+
+// conditionGroupObject converts a condition group at the given level to a
+// Terraform value; nil is null. It fails when the groups are nested deeper
+// than the schema holds.
+func conditionGroupObject(g *workflowConditionGroup, level int) (types.Object, error) {
+	objectType := conditionGroupObjectType(level)
+	if g == nil {
+		return types.ObjectNull(objectType.AttrTypes), nil
+	}
+	attrs := map[string]attr.Value{
+		"operation": types.StringValue(g.Operation),
+		"rules":     ruleListValue(g.Rules),
+	}
+	if level == maxConditionDepth {
+		if len(g.Groups) > 0 {
+			return types.ObjectNull(objectType.AttrTypes), fmt.Errorf(
 				"its condition groups are nested more than %d levels deep, which this provider cannot hold",
 				maxConditionDepth)
 		}
-		groups[i] = workflowConditionGroup3{Operation: sub.Operation, Rules: rulesFromAPI(sub.Conditions)}
+	} else {
+		groups := make([]attr.Value, len(g.Groups))
+		for i := range g.Groups {
+			group, err := conditionGroupObject(&g.Groups[i], level+1)
+			if err != nil {
+				return types.ObjectNull(objectType.AttrTypes), err
+			}
+			groups[i] = group
+		}
+		attrs["groups"] = types.ListValueMust(conditionGroupObjectType(level+1), groups)
 	}
-	return workflowConditionGroup2{Operation: g.Operation, Rules: rulesFromAPI(g.Conditions), Groups: groups}, nil
+	return types.ObjectValueMust(objectType.AttrTypes, attrs), nil
+}
+
+// conditionGroupFromObject converts a condition group at any level from its
+// Terraform value. A null or unknown group is nil.
+func conditionGroupFromObject(obj types.Object) *workflowConditionGroup {
+	if obj.IsNull() || obj.IsUnknown() {
+		return nil
+	}
+	attrs := obj.Attributes()
+	g := &workflowConditionGroup{Rules: []workflowRuleValue{}, Groups: []workflowConditionGroup{}}
+	if operation, ok := attrs["operation"].(types.String); ok {
+		g.Operation = operation.ValueString()
+	}
+	if rules, ok := attrs["rules"].(types.List); ok {
+		g.Rules = rulesFromList(rules)
+	}
+	if groups, ok := attrs["groups"].(types.List); ok {
+		for _, element := range groups.Elements() {
+			if sub, ok := element.(types.Object); ok {
+				if group := conditionGroupFromObject(sub); group != nil {
+					g.Groups = append(g.Groups, *group)
+				}
+			}
+		}
+	}
+	return g
+}
+
+// ruleListValue converts rules to the schema's list of rule objects.
+func ruleListValue(rules []workflowRuleValue) types.List {
+	values := make([]attr.Value, len(rules))
+	for i, r := range rules {
+		parameters := make(map[string]attr.Value, len(r.Parameters))
+		for k, v := range r.Parameters {
+			parameters[k] = types.StringValue(v)
+		}
+		values[i] = types.ObjectValueMust(workflowRuleObjectType.AttrTypes, map[string]attr.Value{
+			"rule_key":   types.StringValue(r.RuleKey),
+			"parameters": types.MapValueMust(types.StringType, parameters),
+		})
+	}
+	return types.ListValueMust(workflowRuleObjectType, values)
+}
+
+// rulesFromList converts the schema's list of rule objects to rules.
+func rulesFromList(list types.List) []workflowRuleValue {
+	rules := []workflowRuleValue{}
+	for _, element := range list.Elements() {
+		obj, ok := element.(types.Object)
+		if !ok || obj.IsNull() || obj.IsUnknown() {
+			continue
+		}
+		attrs := obj.Attributes()
+		rule := workflowRuleValue{Parameters: map[string]string{}}
+		if key, ok := attrs["rule_key"].(types.String); ok {
+			rule.RuleKey = key.ValueString()
+		}
+		if parameters, ok := attrs["parameters"].(types.Map); ok {
+			for k, v := range parameters.Elements() {
+				if value, ok := v.(types.String); ok {
+					rule.Parameters[k] = value.ValueString()
+				}
+			}
+		}
+		rules = append(rules, rule)
+	}
+	return rules
 }
 
 // sameStatusSet reports whether two status lists hold the same IDs, in any order.

@@ -3,17 +3,23 @@ package jira
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 )
@@ -35,14 +41,24 @@ type workflowResource struct {
 }
 
 type workflowResourceModel struct {
-	ID             types.String `tfsdk:"id"`
-	Name           types.String `tfsdk:"name"`
-	Description    types.String `tfsdk:"description"`
-	Statuses       types.List   `tfsdk:"statuses"`
-	Transitions    types.Map    `tfsdk:"transitions"`
-	StatusMappings types.Set    `tfsdk:"status_mappings"`
-	Version        types.Object `tfsdk:"version"`
+	ID               types.String `tfsdk:"id"`
+	Name             types.String `tfsdk:"name"`
+	Description      types.String `tfsdk:"description"`
+	Statuses         types.List   `tfsdk:"statuses"`
+	StatusProperties types.Map    `tfsdk:"status_properties"`
+	Transitions      types.Map    `tfsdk:"transitions"`
+	StatusMappings   types.Set    `tfsdk:"status_mappings"`
+	ChangeSummary    types.String `tfsdk:"change_summary"`
+	Version          types.Object `tfsdk:"version"`
 }
+
+// statusPropertiesType is the type of status_properties: each status's
+// properties, by status ID.
+var statusPropertiesType = types.MapType{ElemType: types.StringType}
+
+// noControlCharacters matches text without control characters, which Jira
+// refuses in a change summary.
+var noControlCharacters = regexp.MustCompile(`^[^\x00-\x1f\x7f]*$`)
 
 // API request/response types
 
@@ -112,11 +128,12 @@ func (r *workflowResource) Metadata(_ context.Context, req resource.MetadataRequ
 
 func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a Jira Cloud workflow: its name, description, statuses and transitions. " +
-			"A change to an existing workflow is an in-place update, never a replacement. The provider " +
-			"sends the whole workflow to Jira's bulk update API once Jira has validated it, and keeps what " +
-			"it does not manage as Jira holds it: the diagram layout, status properties, transition events " +
-			"and the IDs of rules that stay. A transition's screen is managed through its `screen_id`. " +
+		Description: "Manages a Jira Cloud workflow: its name, description, statuses, status properties " +
+			"and transitions. A change to an existing workflow is an in-place update, never a replacement. " +
+			"The provider sends the whole workflow to Jira's bulk update API once Jira has validated it, and " +
+			"keeps what it does not manage as Jira holds it: the diagram layout, status approvals and the IDs " +
+			"of rules that stay. A transition's screen is managed through its `screen_id`, or `screen_rule` " +
+			"for an app's screen. " +
 			"Jira applies the update to the live workflow, even when projects use it, with no draft " +
 			"workflow scheme. Removing a status from a workflow that projects use moves the issues in it " +
 			"as `status_mappings` says. A new `name` is refused before Jira changes anything, because " +
@@ -154,6 +171,25 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Required:    true,
 				ElementType: types.StringType,
 			},
+			"status_properties": schema.MapAttribute{
+				Description: "The properties of the workflow's statuses, keyed by status ID, such as " +
+					"`jira.issue.editable = \"false\"` to stop issues in a status from being edited. Leave it " +
+					"out to ignore them; they are still read into state, and an update keeps them as Jira holds " +
+					"them. When set, it is the whole set: a status left out has no properties, and an update " +
+					"removes any it has. A new workflow left without it has none. A status with no properties " +
+					"is not listed, so each entry needs at least one property.",
+				ElementType: statusPropertiesType,
+				Optional:    true,
+				Computed:    true,
+				PlanModifiers: []planmodifier.Map{
+					mapplanmodifier.UseStateForUnknown(),
+				},
+				Validators: []validator.Map{
+					mapvalidator.KeysAre(stringvalidator.RegexMatches(numericIDPattern,
+						"must be a status ID: digits only")),
+					mapvalidator.ValueMapsAre(mapvalidator.SizeAtLeast(1)),
+				},
+			},
 			"transitions": workflowTransitionsAttribute(),
 			"status_mappings": schema.SetNestedAttribute{
 				Description: "Where the issues go when an update removes their status from a workflow that " +
@@ -179,6 +215,17 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					},
 				},
 			},
+			"change_summary": schema.StringAttribute{
+				Description: "A description of the change, shown against the new version in the workflow's " +
+					"history. Every update the provider makes sends it, so change it with the change it " +
+					"describes. Jira takes it only on updates and does not return it, so it is not read back " +
+					"or imported, and changing only it changes nothing in Jira.",
+				Optional: true,
+				Validators: []validator.String{
+					stringvalidator.LengthAtMost(2048),
+					stringvalidator.RegexMatches(noControlCharacters, "must not contain control characters"),
+				},
+			},
 			"version": schema.SingleNestedAttribute{
 				Description: "The workflow's current version. Jira needs it to update the workflow.",
 				Computed:    true,
@@ -198,15 +245,10 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 }
 
 // ValidateConfig refuses two status mappings for the same status, a mapping
-// that moves issues to the status they are in, and one that moves them to a
-// status the workflow does not have. It skips values not known at plan.
+// that moves issues to the status they are in, one that moves them to a
+// status the workflow does not have, and properties for a status the workflow
+// does not have. It skips values not known at plan.
 func (r *workflowResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var mappings types.Set
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_mappings"), &mappings)...)
-	if resp.Diagnostics.HasError() || mappings.IsNull() || mappings.IsUnknown() {
-		return
-	}
-
 	// The statuses, when every one is known.
 	var statuses []string
 	var statusList types.List
@@ -222,6 +264,27 @@ func (r *workflowResource) ValidateConfig(ctx context.Context, req resource.Vali
 			break
 		}
 		statuses = append(statuses, id)
+	}
+
+	var properties types.Map
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_properties"), &properties)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if statusesKnown && !properties.IsNull() && !properties.IsUnknown() {
+		for _, id := range slices.Sorted(maps.Keys(properties.Elements())) {
+			if !slices.Contains(statuses, id) {
+				resp.Diagnostics.AddAttributeError(path.Root("status_properties"), "Invalid status properties",
+					fmt.Sprintf("status_properties sets properties of status %s, which is not one of the "+
+						"workflow's statuses. Add it to statuses, or remove its entry.", id))
+			}
+		}
+	}
+
+	var mappings types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_mappings"), &mappings)...)
+	if resp.Diagnostics.HasError() || mappings.IsNull() || mappings.IsUnknown() {
+		return
 	}
 
 	seen := map[string]bool{}
@@ -318,13 +381,25 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		transitions = transitionsToAPI(planned, nil, nil)
 	}
 
+	// Status properties left out of the configuration are unknown in the
+	// plan: the new workflow's statuses then have none.
+	withProperties := !plan.StatusProperties.IsNull() && !plan.StatusProperties.IsUnknown()
+	var properties map[string]map[string]string
+	if withProperties {
+		resp.Diagnostics.Append(plan.StatusProperties.ElementsAs(ctx, &properties, false)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
 	statuses, err := r.getStatuses(ctx, statusIDs)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading workflow statuses", err.Error())
 		return
 	}
 
-	body := newWorkflowCreateRequest(plan.Name.ValueString(), plan.Description.ValueString(), statuses, transitions)
+	body := newWorkflowCreateRequest(plan.Name.ValueString(), plan.Description.ValueString(), statuses,
+		properties, transitions)
 
 	resp.Diagnostics.Append(r.validateCreate(ctx, body)...)
 	if resp.Diagnostics.HasError() {
@@ -368,13 +443,21 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	planned := plan.Transitions
+	planned, plannedProperties := plan.Transitions, plan.StatusProperties
 	resp.Diagnostics.Append(applyWorkflowRead(ctx, &plan, found, statusRefs)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if withProperties && !plannedProperties.Equal(plan.StatusProperties) {
+		resp.Diagnostics.AddAttributeError(path.Root("status_properties"),
+			fmt.Sprintf("Jira stores the status properties of workflow %q differently", plan.Name.ValueString()),
+			fmt.Sprintf("Workflow %s was created, but Jira stores its status properties differently from the "+
+				"configuration. State holds them as Jira stores them, so terraform state show lists them. The "+
+				"workflow is tainted, so the next apply replaces it; to keep it, make the configuration match "+
+				"and untaint it.", id))
+	}
 	if withTransitions {
 		if differences := transitionDifferences(planned, plan.Transitions); len(differences) > 0 {
 			resp.Diagnostics.AddAttributeError(path.Root("transitions"),
@@ -390,11 +473,15 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 }
 
 // createdWorkflowState is the plan with the new workflow's ID, saved before
-// the read-back. State cannot hold unknown values, so the version, and
-// transitions left out of the configuration, are null until Jira's are read.
+// the read-back. State cannot hold unknown values, so the version, and status
+// properties and transitions left out of the configuration, are null until
+// Jira's are read.
 func createdWorkflowState(plan workflowResourceModel) workflowResourceModel {
 	state := plan
 	state.Version = types.ObjectNull(workflowVersionAttrTypes)
+	if state.StatusProperties.IsUnknown() {
+		state.StatusProperties = types.MapNull(statusPropertiesType)
+	}
 	if state.Transitions.IsUnknown() {
 		state.Transitions = types.MapNull(workflowTransitionObjectType())
 	}
@@ -451,17 +538,18 @@ func initialWorkflowTransition(toStatusID string) workflowTransitionAPI {
 }
 
 // newWorkflowCreateRequest builds a global workflow that reuses existing
-// statuses and has the given transitions. Each status's ID is its
-// statusReference, which Jira accepts for company-managed workflows, so the
-// transitions refer to statuses by ID.
-func newWorkflowCreateRequest(name, description string, statuses []statusAPIItem, transitions []workflowTransitionAPI) workflowCreateRequest {
+// statuses, with the given properties by status ID, and has the given
+// transitions. Each status's ID is its statusReference, which Jira accepts for
+// company-managed workflows, so the transitions refer to statuses by ID.
+func newWorkflowCreateRequest(name, description string, statuses []statusAPIItem,
+	properties map[string]map[string]string, transitions []workflowTransitionAPI) workflowCreateRequest {
 	createStatuses := make([]workflowCreateStatus, len(statuses))
 	statusRefs := make([]workflowCreateStatusRef, len(statuses))
 	for i, s := range statuses {
 		createStatuses[i] = workflowStatusDefinition(s)
 		statusRefs[i] = workflowCreateStatusRef{
 			StatusReference: s.ID,
-			Properties:      map[string]string{},
+			Properties:      stringMapOrEmpty(properties[s.ID]),
 		}
 	}
 
@@ -606,6 +694,14 @@ func applyWorkflowRead(ctx context.Context, model *workflowResourceModel, found 
 	statusList, d := types.ListValueFrom(ctx, types.StringType, statuses)
 	diags.Append(d...)
 
+	properties, err := workflowStatusPropertiesFromAPI(*found, statusIDs)
+	if err != nil {
+		diags.AddError("Error reading workflow status properties", err.Error())
+		return diags
+	}
+	propertiesValue, d := types.MapValueFrom(ctx, statusPropertiesType, properties)
+	diags.Append(d...)
+
 	version, d := types.ObjectValueFrom(ctx, workflowVersionAttrTypes, workflowVersionValue{
 		ID:     found.Version.ID,
 		Number: found.Version.VersionNumber,
@@ -619,13 +715,14 @@ func applyWorkflowRead(ctx context.Context, model *workflowResourceModel, found 
 	model.Name = types.StringValue(found.Name)
 	model.Description = types.StringValue(found.Description)
 	model.Statuses = statusList
+	model.StatusProperties = propertiesValue
 	model.Transitions = transitionsValue
 	model.Version = version
 	return diags
 }
 
 // ModifyPlan refuses a new name, which Jira's API cannot set, and keeps the
-// prior version when nothing else changes.
+// prior version when nothing Jira holds changes.
 //
 // When the configuration leaves out transitions, Terraform proposes null for
 // them, because their nested attributes are not all computed. The
@@ -634,6 +731,8 @@ func applyWorkflowRead(ctx context.Context, model *workflowResourceModel, found 
 // change. The version only changes when the workflow does, so it stays known
 // unless another attribute is planned to change. On an update, unconfigured
 // transitions must remain unknown so the live values can be saved in state.
+// Unconfigured status properties stay as they are unless the statuses change,
+// which drops the properties of a status the update removes.
 func (r *workflowResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -652,19 +751,25 @@ func (r *workflowResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	}
 
 	if plan.ID.Equal(state.ID) && plan.Name.Equal(state.Name) && plan.Description.Equal(state.Description) &&
-		plan.Statuses.Equal(state.Statuses) && plan.Transitions.Equal(state.Transitions) {
+		plan.Statuses.Equal(state.Statuses) && plan.StatusProperties.Equal(state.StatusProperties) &&
+		plan.Transitions.Equal(state.Transitions) {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("version"), state.Version)...)
 		return
 	}
 
-	var configuredTransitions types.Map
+	var configuredTransitions, configuredProperties types.Map
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("transitions"), &configuredTransitions)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_properties"), &configuredProperties)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if configuredTransitions.IsNull() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("transitions"),
 			types.MapUnknown(workflowTransitionObjectType()))...)
+	}
+	if configuredProperties.IsNull() && !plan.Statuses.Equal(state.Statuses) {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status_properties"),
+			types.MapUnknown(statusPropertiesType))...)
 	}
 }
 
@@ -678,8 +783,8 @@ func workflowRenameError(from, to string) diag.Diagnostic {
 			"name here to match.", from, to))
 }
 
-// Update gives the workflow the planned description, statuses and
-// transitions through POST /rest/api/3/workflows/update. It reads the live
+// Update gives the workflow the planned description, statuses, status
+// properties and transitions through POST /rest/api/3/workflows/update. It reads the live
 // workflow first, for its version and for what the provider does not manage,
 // and has Jira validate the request before sending it, so a refused change
 // leaves the workflow as it was.
@@ -696,10 +801,10 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	// A change to status_mappings alone changes nothing in Jira. ModifyPlan
-	// then keeps the version.
+	// A change to status_mappings or change_summary alone changes nothing in
+	// Jira. ModifyPlan then keeps the version.
 	if plan.Description.Equal(state.Description) && plan.Statuses.Equal(state.Statuses) &&
-		plan.Transitions.Equal(state.Transitions) {
+		plan.StatusProperties.Equal(state.StatusProperties) && plan.Transitions.Equal(state.Transitions) {
 		plan.ID = state.ID
 		plan.Version = state.Version
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -751,11 +856,19 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		if resp.Diagnostics.HasError() {
 			return
 		}
-		if unmanaged := unmanagedTransitionScreens(live.Transitions, transitions); len(unmanaged) > 0 {
-			resp.Diagnostics.AddAttributeError(path.Root("transitions"), "Transition screen cannot be managed",
-				"These transitions have a screen rule that screen_id cannot manage:\n- "+
-					strings.Join(unmanaged, "\n- ")+"\n\nNothing was changed in Jira. Remove the rule in Jira's "+
-					"workflow editor, or leave transitions out of the configuration to keep it.")
+	}
+
+	// Status properties left out of the configuration keep what Jira holds.
+	var configuredProperties types.Map
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_properties"), &configuredProperties)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	var properties workflowStatusProperties
+	if !configuredProperties.IsNull() && !plan.StatusProperties.IsNull() && !plan.StatusProperties.IsUnknown() {
+		properties.Manage = true
+		resp.Diagnostics.Append(plan.StatusProperties.ElementsAs(ctx, &properties.ByStatusID, false)...)
+		if resp.Diagnostics.HasError() {
 			return
 		}
 	}
@@ -766,7 +879,8 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	body := newWorkflowUpdateRequest(live, liveIDs, plan.Description.ValueString(), statuses, transitions)
+	body := newWorkflowUpdateRequest(live, liveIDs, plan.Description.ValueString(), statuses, properties, transitions)
+	body.Workflows[0].ChangeSummary = plan.ChangeSummary.ValueString()
 
 	resp.Diagnostics.Append(r.validateUpdate(ctx, &body, live, liveIDs, statusIDs, mappings)...)
 	if resp.Diagnostics.HasError() {

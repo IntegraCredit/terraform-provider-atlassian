@@ -289,13 +289,15 @@ func TestWorkflowResourceValidateConfig_StatusMappings(t *testing.T) {
 				statuses, _ = types.ListValue(types.StringType, []attr.Value{types.StringValue("10000"), types.StringUnknown()})
 			}
 			model := workflowResourceModel{
-				ID:             types.StringNull(),
-				Name:           types.StringValue("w"),
-				Description:    types.StringNull(),
-				Statuses:       statuses,
-				Transitions:    types.MapNull(workflowTransitionObjectType()),
-				StatusMappings: statusMappingSet(t, tc.mappings...),
-				Version:        types.ObjectNull(workflowVersionAttrTypes),
+				ID:               types.StringNull(),
+				Name:             types.StringValue("w"),
+				Description:      types.StringNull(),
+				Statuses:         statuses,
+				Transitions:      types.MapNull(workflowTransitionObjectType()),
+				StatusMappings:   statusMappingSet(t, tc.mappings...),
+				StatusProperties: types.MapNull(statusPropertiesType),
+				ChangeSummary:    types.StringNull(),
+				Version:          types.ObjectNull(workflowVersionAttrTypes),
 			}
 			plan := tfsdk.Plan{Schema: schemaResp.Schema}
 			if diags := plan.Set(ctx, &model); diags.HasError() {
