@@ -1,0 +1,370 @@
+package jira_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
+	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
+)
+
+func init() {
+	resource.AddTestSweepers("atlassian_jira_priority", &resource.Sweeper{
+		Name:         "atlassian_jira_priority",
+		Dependencies: []string{"atlassian_jira_priority_scheme"},
+		F:            sweepPriorities,
+	})
+}
+
+func sweepPriorities(_ string) error {
+	client, err := testutil.SweepClient()
+	if err != nil {
+		return fmt.Errorf("getting sweep client: %w", err)
+	}
+	ctx := context.Background()
+
+	values, err := client.GetAllPages(ctx, "/rest/api/3/priority/search")
+	if err != nil {
+		return fmt.Errorf("listing priorities for sweep: %w", err)
+	}
+	for _, raw := range values {
+		var priority struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &priority); err != nil || !strings.HasPrefix(priority.Name, "tf-acc-test-") {
+			continue
+		}
+		if err := deleteJiraTask(ctx, client, "/rest/api/3/priority/"+atlassian.PathEscape(priority.ID)); err != nil {
+			fmt.Printf("[WARN] Failed to delete priority %q (%s): %s\n", priority.Name, priority.ID, err)
+		}
+	}
+	return nil
+}
+
+// deleteJiraTask sends a DELETE that Jira runs as a task and waits for the
+// task, so the next read sees the delete. A 404 counts as deleted.
+func deleteJiraTask(ctx context.Context, client *atlassian.Client, apiPath string) error {
+	resp, err := client.Do(ctx, http.MethodDelete, apiPath, nil, atlassian.NoRedirect())
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode != http.StatusSeeOther && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		return fmt.Errorf("DELETE %s: HTTP %d: %s", apiPath, resp.StatusCode, raw)
+	}
+	var task struct {
+		ID string `json:"id"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &task); err != nil {
+			return fmt.Errorf("decoding the task of DELETE %s: %w", apiPath, err)
+		}
+	}
+	if task.ID == "" {
+		location := resp.Header.Get("Location")
+		task.ID = location[strings.LastIndex(location, "/")+1:]
+	}
+	if task.ID == "" {
+		return nil
+	}
+	return client.WaitForTask(ctx, task.ID)
+}
+
+// systemPriorityAvatarID returns the ID of one of Jira's system avatars for
+// priorities.
+func systemPriorityAvatarID(client *atlassian.Client) (string, error) {
+	var avatars struct {
+		System []struct {
+			ID json.Number `json:"id"`
+		} `json:"system"`
+	}
+	if err := client.Get(context.Background(), "/rest/api/3/avatar/priority/system", &avatars); err != nil {
+		return "", fmt.Errorf("listing the system priority avatars: %w", err)
+	}
+	if len(avatars.System) == 0 {
+		return "", fmt.Errorf("no system priority avatars are listed")
+	}
+	return avatars.System[len(avatars.System)-1].ID.String(), nil
+}
+
+func TestIntegrationPriorityResource_basic(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
+	avatarID, err := systemPriorityAvatarID(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckPriorityDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "atlassian_jira_priority" "test" {
+  name         = %q
+  description  = "Integration test priority (run %s)"
+  status_color = "#4a6785"
+}
+`, rName, testutil.RunID()),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(priorityAddress, "id"),
+					resource.TestCheckResourceAttr(priorityAddress, "name", rName),
+					resource.TestCheckResourceAttr(priorityAddress, "status_color", "#4a6785"),
+					resource.TestCheckResourceAttrSet(priorityAddress, "icon_url"),
+				),
+			},
+			{
+				ResourceName:      priorityAddress,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: fmt.Sprintf(`
+resource "atlassian_jira_priority" "test" {
+  name         = "%s-upd"
+  status_color = "#ff991f"
+  avatar_id    = %s
+}
+
+data "atlassian_jira_priority" "test" {
+  name = atlassian_jira_priority.test.name
+}
+`, rName, avatarID),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(priorityAddress, "name", rName+"-upd"),
+					resource.TestCheckResourceAttr(priorityAddress, "description", ""),
+					resource.TestCheckResourceAttr(priorityAddress, "status_color", "#ff991f"),
+					resource.TestCheckResourceAttr(priorityAddress, "avatar_id", avatarID),
+					resource.TestCheckResourceAttrPair("data.atlassian_jira_priority.test", "id", priorityAddress, "id"),
+					resource.TestCheckResourceAttrPair("data.atlassian_jira_priority.test", "icon_url", priorityAddress, "icon_url"),
+					resource.TestCheckResourceAttr("data.atlassian_jira_priority.test", "status_color", "#ff991f"),
+				),
+			},
+		},
+	})
+}
+
+func TestIntegrationPriorityResource_disappears(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckPriorityDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "atlassian_jira_priority" "test" {
+  name         = %q
+  status_color = "#4a6785"
+}
+`, rName),
+				Check: func(s *terraform.State) error {
+					client, err := testutil.SweepClient()
+					if err != nil {
+						return err
+					}
+					return deleteJiraTask(context.Background(), client,
+						"/rest/api/3/priority/"+atlassian.PathEscape(s.RootModule().Resources[priorityAddress].Primary.ID))
+				},
+				ExpectNonEmptyPlan: true,
+			},
+		},
+	})
+}
+
+// priorityTestIssue is an issue a test gives a priority.
+type priorityTestIssue struct {
+	client *atlassian.Client
+	key    string
+}
+
+// create creates an issue with the priority in the project.
+func (i *priorityTestIssue) create(projectKey, priorityID string) error {
+	ctx := context.Background()
+	var project struct {
+		IssueTypes []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Subtask bool   `json:"subtask"`
+		} `json:"issueTypes"`
+	}
+	if err := i.client.Get(ctx, "/rest/api/3/project/"+atlassian.PathEscape(projectKey), &project); err != nil {
+		return fmt.Errorf("reading project %s: %w", projectKey, err)
+	}
+	issueType := ""
+	for _, it := range project.IssueTypes {
+		if !it.Subtask && (issueType == "" || it.Name == "Task") {
+			issueType = it.ID
+		}
+	}
+	if issueType == "" {
+		return fmt.Errorf("project %s has no standard issue type", projectKey)
+	}
+	var created struct {
+		Key string `json:"key"`
+	}
+	body := map[string]interface{}{"fields": map[string]interface{}{
+		"project": map[string]string{"key": projectKey}, "issuetype": map[string]string{"id": issueType},
+		"priority": map[string]string{"id": priorityID}, "summary": "Priority integration test",
+	}}
+	if err := i.client.Post(ctx, "/rest/api/3/issue", body, &created); err != nil {
+		return fmt.Errorf("creating issue: %w", err)
+	}
+	i.key = created.Key
+	return nil
+}
+
+// priority returns the ID of the issue's priority.
+func (i *priorityTestIssue) priority() (string, error) {
+	var issue struct {
+		Fields struct {
+			Priority *struct {
+				ID string `json:"id"`
+			} `json:"priority"`
+		} `json:"fields"`
+	}
+	if err := i.client.Get(context.Background(), "/rest/api/3/issue/"+atlassian.PathEscape(i.key)+"?fields=priority", &issue); err != nil {
+		return "", fmt.Errorf("reading %s: %w", i.key, err)
+	}
+	if issue.Fields.Priority == nil {
+		return "", nil
+	}
+	return issue.Fields.Priority.ID, nil
+}
+
+// hasPriorityOf checks that the issue has the priority of the resource.
+func (i *priorityTestIssue) hasPriorityOf(address string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		want := s.RootModule().Resources[address].Primary.ID
+		got, err := i.priority()
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("issue %s has priority %s, want %s (%s)", i.key, got, want, address)
+		}
+		return nil
+	}
+}
+
+// remove deletes the issue, so that deleting its project and priorities
+// does not depend on it.
+func (i *priorityTestIssue) remove() error {
+	if i.key == "" {
+		return nil
+	}
+	if _, err := i.client.DeleteWithStatus(context.Background(), "/rest/api/3/issue/"+atlassian.PathEscape(i.key)); err != nil {
+		return fmt.Errorf("deleting issue %s: %w", i.key, err)
+	}
+	i.key = ""
+	return nil
+}
+
+// TestIntegrationPriorityResource_deleteInUse deletes a priority that an
+// issue has, in a project on the default priority scheme. Jira's delete takes
+// no replacement: its task gives the issue another priority.
+func TestIntegrationPriorityResource_deleteInUse(t *testing.T) {
+	testutil.SkipIfNoAcc(t)
+	rName := acctest.RandomWithPrefix("tf-acc-test")
+	projectKey := "TFACC" + acctest.RandStringFromCharSet(5, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
+	leadAccountID, err := getTestAccountID(context.Background(), client)
+	if err != nil {
+		t.Fatalf("getting account ID: %s", err)
+	}
+	issue := &priorityTestIssue{client: client}
+	t.Cleanup(func() {
+		if err := issue.remove(); err != nil {
+			t.Logf("cleanup: %s", err)
+		}
+	})
+
+	project := fmt.Sprintf(`
+resource "atlassian_jira_project" "test" {
+  key              = %q
+  name             = %q
+  project_type_key = "software"
+  lead_account_id  = %q
+}
+`, projectKey, rName, leadAccountID)
+	var deletedID string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             testCheckPriorityDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: project + fmt.Sprintf(`
+resource "atlassian_jira_priority" "test" {
+  name         = %q
+  status_color = "#4a6785"
+}
+`, rName),
+				Check: func(s *terraform.State) error {
+					deletedID = s.RootModule().Resources[priorityAddress].Primary.ID
+					if err := issue.create(projectKey, deletedID); err != nil {
+						return err
+					}
+					return issue.hasPriorityOf(priorityAddress)(s)
+				},
+			},
+			{
+				Config: project,
+				Check: func(*terraform.State) error {
+					got, err := issue.priority()
+					if err != nil {
+						return err
+					}
+					t.Logf("after the delete, issue %s has priority %q", issue.key, got)
+					if got == "" || got == deletedID {
+						return fmt.Errorf("issue %s has priority %q, want another than the deleted %s", issue.key, got, deletedID)
+					}
+					return issue.remove()
+				},
+			},
+		},
+	})
+}
+
+func testCheckPriorityDestroyed(s *terraform.State) error {
+	client, err := testutil.SweepClient()
+	if err != nil {
+		return fmt.Errorf("creating client for destroy check: %w", err)
+	}
+	for _, rs := range s.RootModule().Resources {
+		if rs.Type != "atlassian_jira_priority" {
+			continue
+		}
+		var result interface{}
+		statusCode, err := client.GetWithStatus(context.Background(), "/rest/api/3/priority/"+atlassian.PathEscape(rs.Primary.ID), &result)
+		if err != nil {
+			return fmt.Errorf("error checking priority %s destruction: %w", rs.Primary.ID, err)
+		}
+		if statusCode != http.StatusNotFound {
+			return fmt.Errorf("priority %s still exists (status %d)", rs.Primary.ID, statusCode)
+		}
+	}
+	return nil
+}
