@@ -36,6 +36,7 @@ terraform {
 | `url`     | `ATLASSIAN_URL`     | Atlassian Cloud instance URL (e.g., `https://mysite.atlassian.net`) |
 | `user`    | `ATLASSIAN_USER`    | Account email for API authentication |
 | `token`   | `ATLASSIAN_TOKEN`   | [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
+| `api_gateway_url` | `ATLASSIAN_API_GATEWAY_URL` | Atlassian's API gateway, for automation rules. Defaults to `https://api.atlassian.com` |
 
 Provider configuration takes precedence over environment variables.
 
@@ -98,6 +99,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_project_issue_type_screen_scheme` | Project ↔ issue type screen scheme association |
 | `atlassian_jira_field_scheme` | Field scheme: the fields of a project's work items, per work type |
 | `atlassian_jira_project_field_scheme` | Project ↔ field scheme association |
+| `atlassian_jira_automation_rule` | Automation rule: its JSON, scope and state |
 | `atlassian_confluence_space` | Confluence space |
 | `atlassian_confluence_space_permission` | Confluence space permission |
 
@@ -120,6 +122,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_screen_scheme` | Look up a screen scheme by name |
 | `atlassian_jira_issue_type_screen_scheme` | Look up an issue type screen scheme by name |
 | `atlassian_jira_field_scheme` | Look up a field scheme by name, with its fields |
+| `atlassian_jira_automation_rule` | Look up an automation rule by UUID or name |
 | `atlassian_confluence_space` | Look up a Confluence space by key |
 
 ## Development

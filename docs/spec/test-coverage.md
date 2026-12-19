@@ -83,6 +83,8 @@ Full dependency order (outermost → innermost):
 
 The `atlassian_jira_field_scheme` sweeper depends on `atlassian_jira_project` for the same reason: Jira answers 409 when deleting a field scheme a project uses.
 
+The `atlassian_jira_project` sweeper depends on `atlassian_jira_automation_rule`, so a test rule goes before the project its scope names. The rule sweeper disables each `tf-acc-test-` rule before deleting it: Jira deletes only a disabled rule.
+
 Adding `atlassian_jira_project` to the `atlassian_jira_permission_scheme` sweeper's `Dependencies` list is required to prevent "scheme is in use" 400 errors during cleanup.
 
 ## Bug: `permission_scheme_grant_resource` ImportState
@@ -161,6 +163,10 @@ Integration tests: create the parent resource first (never rely on built-in defa
 **field_scheme_data_source**
 - API: `GET /rest/api/3/config/fieldschemes?query={name}` (paginated, substring match; exact name picked) + `GET /rest/api/3/config/fieldschemes/{id}/fields`
 - Mock: `FakeFieldSchemes` in `field_scheme_fake_test.go` serves every field scheme endpoint, including locked and hidden fields
+
+**automation_rule_data_source**
+- API: `GET {gateway}/automation/public/jira/{cloudId}/rest/v1/rule/{uuid}`, or `GET .../rule/summary?limit=100` (cursor paginated) to find a rule by name
+- Mock: `FakeAutomation` in `automation_rule_fake_test.go` serves the automation rule API and `/_edge/tenant_info`, and answers like the live API (parse errors for missing keys, schemaVersion and component IDs set by the server, 415 for a DELETE without Content-Type, 400 for deleting an enabled rule)
 
 **screen_data_source**
 - API: `GET /rest/api/3/screens?maxResults=100&startAt={n}` (manual pagination)

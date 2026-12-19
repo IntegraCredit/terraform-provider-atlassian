@@ -18,7 +18,7 @@ import (
 func init() {
 	resource.AddTestSweepers("atlassian_jira_project", &resource.Sweeper{
 		Name:         "atlassian_jira_project",
-		Dependencies: []string{"atlassian_jira_group"},
+		Dependencies: []string{"atlassian_jira_group", "atlassian_jira_automation_rule"},
 		F:            sweepProjects,
 	})
 }

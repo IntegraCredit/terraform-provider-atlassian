@@ -20,9 +20,10 @@ type AtlassianProvider struct {
 }
 
 type AtlassianProviderModel struct {
-	URL   types.String `tfsdk:"url"`
-	User  types.String `tfsdk:"user"`
-	Token types.String `tfsdk:"token"`
+	URL           types.String `tfsdk:"url"`
+	User          types.String `tfsdk:"user"`
+	Token         types.String `tfsdk:"token"`
+	APIGatewayURL types.String `tfsdk:"api_gateway_url"`
 }
 
 func New(version string) func() provider.Provider {
@@ -55,6 +56,12 @@ func (p *AtlassianProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 				Optional:    true,
 				Sensitive:   true,
 			},
+			"api_gateway_url": schema.StringAttribute{
+				Description: "Base URL of Atlassian's API gateway, which serves the APIs a site does not serve itself, " +
+					"such as Jira automation rules. Defaults to https://api.atlassian.com. " +
+					"Falls back to ATLASSIAN_API_GATEWAY_URL env var.",
+				Optional: true,
+			},
 		},
 	}
 }
@@ -80,11 +87,17 @@ func (p *AtlassianProvider) Configure(ctx context.Context, req provider.Configur
 		token = config.Token.ValueString()
 	}
 
+	apiGatewayURL := ""
+	if !config.APIGatewayURL.IsNull() && !config.APIGatewayURL.IsUnknown() {
+		apiGatewayURL = config.APIGatewayURL.ValueString()
+	}
+
 	client, err := atlassian.NewClient(atlassian.ClientConfig{
-		URL:     url,
-		User:    user,
-		Token:   token,
-		Version: p.version,
+		URL:           url,
+		User:          user,
+		Token:         token,
+		APIGatewayURL: apiGatewayURL,
+		Version:       p.version,
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create Atlassian client", err.Error())
@@ -123,6 +136,7 @@ func (p *AtlassianProvider) Resources(_ context.Context) []func() resource.Resou
 		jira.NewProjectIssueTypeScreenSchemeResource,
 		jira.NewFieldSchemeResource,
 		jira.NewProjectFieldSchemeResource,
+		jira.NewAutomationRuleResource,
 		confluence.NewSpaceResource,
 		confluence.NewSpacePermissionResource,
 	}
@@ -145,6 +159,7 @@ func (p *AtlassianProvider) DataSources(_ context.Context) []func() datasource.D
 		jira.NewScreenSchemeDataSource,
 		jira.NewIssueTypeScreenSchemeDataSource,
 		jira.NewFieldSchemeDataSource,
+		jira.NewAutomationRuleDataSource,
 		confluence.NewSpaceDataSource,
 	}
 }
