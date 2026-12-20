@@ -126,6 +126,13 @@ type prioritySchemeMappingProjects struct {
 	Add []int64 `json:"add"`
 }
 
+// prioritySchemeRemovalRequest takes priorities out of a scheme and changes
+// nothing else of it.
+type prioritySchemeRemovalRequest struct {
+	Priorities prioritySchemeChanges       `json:"priorities"`
+	Mappings   map[string]map[string]int64 `json:"mappings,omitempty"`
+}
+
 // missingPriorityMappingsError says which priorities a change needs an "in"
 // mapping for, and the configuration lacks.
 type missingPriorityMappingsError struct {
@@ -267,19 +274,29 @@ func readPriorityScheme(ctx context.Context, client *atlassian.Client, id string
 	return nil, nil
 }
 
-// defaultPrioritySchemePriorities returns the priorities of Jira's default
-// priority scheme, which a project gets when it leaves a scheme.
-func defaultPrioritySchemePriorities(ctx context.Context, client *atlassian.Client) ([]string, error) {
+// defaultPriorityScheme returns Jira's default priority scheme, which
+// projects without another scheme use and every new priority joins.
+func defaultPriorityScheme(ctx context.Context, client *atlassian.Client) (prioritySchemeAPIItem, error) {
 	items, err := listPrioritySchemes(ctx, client, "onlyDefault=true")
 	if err != nil {
-		return nil, fmt.Errorf("finding the default priority scheme: %w", err)
+		return prioritySchemeAPIItem{}, fmt.Errorf("finding the default priority scheme: %w", err)
 	}
 	for _, item := range items {
 		if item.isDefault() {
-			return readPrioritySchemeRefs(ctx, client, item.ID.String(), "priorities")
+			return item, nil
 		}
 	}
-	return nil, fmt.Errorf("finding the default priority scheme: Jira lists none")
+	return prioritySchemeAPIItem{}, fmt.Errorf("finding the default priority scheme: Jira lists none")
+}
+
+// defaultPrioritySchemePriorities returns the priorities of Jira's default
+// priority scheme, which a project gets when it leaves a scheme.
+func defaultPrioritySchemePriorities(ctx context.Context, client *atlassian.Client) ([]string, error) {
+	item, err := defaultPriorityScheme(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	return readPrioritySchemeRefs(ctx, client, item.ID.String(), "priorities")
 }
 
 // prioritiesNeedingMapping asks Jira which priorities need an "in" mapping

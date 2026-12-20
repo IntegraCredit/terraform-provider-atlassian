@@ -2,22 +2,29 @@
 page_title: "atlassian_jira_priority Resource"
 subcategory: ""
 description: |-
-    Manages a Jira Cloud issue priority. Jira adds a new priority to the default priority scheme. Deleting a priority is a task in Jira, which the provider waits for. Jira refuses to delete a priority that is still in use; move the issues off it first, for example by removing it from a priority scheme with in_mappings.
+    Manages a Jira Cloud issue priority. Jira adds every new priority to the default priority scheme, and refuses to delete a priority that a priority scheme holds. So the delete first takes the priority out of the default scheme, and the issues there that have it get replace_with_id; then it deletes the priority. Both are tasks in Jira, which the provider waits for. Another priority scheme must drop the priority first, with in_mappings for its issues: a scheme that refers to the priority does so before Terraform deletes it.
 ---
 
 # atlassian_jira_priority (Resource)
 
-Manages a Jira Cloud issue priority. Jira adds a new priority to the default priority scheme. Deleting a priority is a task in Jira, which the provider waits for. Jira refuses to delete a priority that is still in use; move the issues off it first, for example by removing it from a priority scheme with `in_mappings`.
+Manages a Jira Cloud issue priority. Jira adds every new priority to the default priority scheme, and refuses to delete a priority that a priority scheme holds. So the delete first takes the priority out of the default scheme, and the issues there that have it get `replace_with_id`; then it deletes the priority. Both are tasks in Jira, which the provider waits for. Another priority scheme must drop the priority first, with `in_mappings` for its issues: a scheme that refers to the priority does so before Terraform deletes it.
 
 ## Example Usage
 
 ```terraform
+data "atlassian_jira_priority" "medium" {
+  name = "Medium"
+}
+
 resource "atlassian_jira_priority" "urgent" {
   name         = "Urgent"
   description  = "Drop everything else."
   status_color = "#d04437"
   # One of the avatar IDs GET /rest/api/3/avatar/priority/system lists.
   avatar_id = 10500
+
+  # When this priority is deleted, its issues get Medium.
+  replace_with_id = data.atlassian_jira_priority.medium.id
 }
 ```
 
@@ -33,6 +40,7 @@ resource "atlassian_jira_priority" "urgent" {
 ### Optional
 
 - `description` (String) The description of the priority.
+- `replace_with_id` (String) The ID of the priority that issues with this one get when it is deleted, in the projects of the default priority scheme. It must be in that scheme. When unset, they get the default scheme's default priority. Only the delete uses it: Jira does not keep it, so it is not read back or imported, and changing it changes nothing in Jira.
 
 ### Read-Only
 

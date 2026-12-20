@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -43,11 +44,87 @@ func sweepPriorities(_ string) error {
 		if err := json.Unmarshal(raw, &priority); err != nil || !strings.HasPrefix(priority.Name, "tf-acc-test-") {
 			continue
 		}
-		if err := deleteJiraTask(ctx, client, "/rest/api/3/priority/"+atlassian.PathEscape(priority.ID)); err != nil {
+		if err := deleteTestPriority(ctx, client, priority.ID); err != nil {
 			fmt.Printf("[WARN] Failed to delete priority %q (%s): %s\n", priority.Name, priority.ID, err)
 		}
 	}
 	return nil
+}
+
+// deleteTestPriority deletes a priority outside Terraform. Jira puts every
+// new priority in the default priority scheme and refuses to delete one that
+// a scheme holds, so the priority first leaves the default scheme, and its
+// issues there get the scheme's default priority.
+func deleteTestPriority(ctx context.Context, client *atlassian.Client, id string) error {
+	var schemes struct {
+		IsLast bool `json:"isLast"`
+		Values []struct {
+			ID                json.Number `json:"id"`
+			DefaultPriorityID json.Number `json:"defaultPriorityId"`
+		} `json:"values"`
+	}
+	if err := client.Get(ctx, "/rest/api/3/priorityscheme?onlyDefault=true", &schemes); err != nil {
+		return fmt.Errorf("finding the default priority scheme: %w", err)
+	}
+	if len(schemes.Values) != 1 {
+		return fmt.Errorf("finding the default priority scheme: Jira lists %d", len(schemes.Values))
+	}
+	defaultScheme := schemes.Values[0]
+
+	var priorities struct {
+		Values []struct {
+			ID string `json:"id"`
+		} `json:"values"`
+	}
+	if err := client.Get(ctx, "/rest/api/3/priorityscheme/"+defaultScheme.ID.String()+"/priorities?maxResults=100", &priorities); err != nil {
+		return fmt.Errorf("reading the default priority scheme: %w", err)
+	}
+	inDefault := false
+	for _, priority := range priorities.Values {
+		inDefault = inDefault || priority.ID == id
+	}
+	if inDefault {
+		priorityID, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			return err
+		}
+		replacement, err := defaultScheme.DefaultPriorityID.Int64()
+		if err != nil {
+			return err
+		}
+		var needed struct {
+			Values []json.RawMessage `json:"values"`
+		}
+		// Jira answers 500 unless both lists are there.
+		suggest := map[string]interface{}{
+			"schemeId": defaultScheme.ID, "startAt": 0, "maxResults": 50,
+			"priorities": map[string][]int64{"add": {}, "remove": {priorityID}},
+			"projects":   map[string][]int64{"add": {}},
+		}
+		if err := client.Post(ctx, "/rest/api/3/priorityscheme/mappings", suggest, &needed, atlassian.Idempotent()); err != nil {
+			return fmt.Errorf("asking Jira which priorities need a mapping: %w", err)
+		}
+		update := map[string]interface{}{
+			"priorities": map[string]interface{}{"remove": map[string][]int64{"ids": {priorityID}}},
+		}
+		if len(needed.Values) > 0 {
+			update["mappings"] = map[string]interface{}{"in": map[string]int64{id: replacement}}
+		}
+		var result struct {
+			Task *struct {
+				ID string `json:"id"`
+			} `json:"task"`
+		}
+		if err := client.Put(ctx, "/rest/api/3/priorityscheme/"+defaultScheme.ID.String(), update, &result); err != nil {
+			return fmt.Errorf("removing priority %s from the default priority scheme: %w", id, err)
+		}
+		if result.Task != nil && result.Task.ID != "" {
+			if err := client.WaitForTask(ctx, result.Task.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return deleteJiraTask(ctx, client, "/rest/api/3/priority/"+atlassian.PathEscape(id))
 }
 
 // deleteJiraTask sends a DELETE that Jira runs as a task and waits for the
@@ -189,8 +266,7 @@ resource "atlassian_jira_priority" "test" {
 					if err != nil {
 						return err
 					}
-					return deleteJiraTask(context.Background(), client,
-						"/rest/api/3/priority/"+atlassian.PathEscape(s.RootModule().Resources[priorityAddress].Primary.ID))
+					return deleteTestPriority(context.Background(), client, s.RootModule().Resources[priorityAddress].Primary.ID)
 				},
 				ExpectNonEmptyPlan: true,
 			},
@@ -287,12 +363,13 @@ func (i *priorityTestIssue) remove() error {
 }
 
 // TestIntegrationPriorityResource_deleteInUse deletes a priority that an
-// issue has, in a project on the default priority scheme. Jira's delete takes
-// no replacement: its task gives the issue another priority.
+// issue has, in a project on the default priority scheme: the priority leaves
+// the default scheme, and the issue gets the replace_with_id priority.
 func TestIntegrationPriorityResource_deleteInUse(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
 	projectKey := "TFACC" + acctest.RandStringFromCharSet(5, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	avatarID := systemPriorityAvatarIDs(t)[0]
 	client, err := testutil.SweepClient()
 	if err != nil {
 		t.Fatalf("creating client: %s", err)
@@ -308,14 +385,22 @@ func TestIntegrationPriorityResource_deleteInUse(t *testing.T) {
 		}
 	})
 
-	project := fmt.Sprintf(`
+	// The project and the priority its issue gets when the other is deleted.
+	keep := fmt.Sprintf(`
 resource "atlassian_jira_project" "test" {
-  key              = %q
-  name             = %q
+  key              = %[1]q
+  name             = %[2]q
   project_type_key = "software"
-  lead_account_id  = %q
+  lead_account_id  = %[3]q
 }
-`, projectKey, rName, leadAccountID)
+
+resource "atlassian_jira_priority" "keep" {
+  name         = "%[2]s-keep"
+  status_color = "#4a6785"
+  avatar_id    = %[4]s
+}
+`, projectKey, rName, leadAccountID, avatarID)
+	const keepAddress = "atlassian_jira_priority.keep"
 	var deletedID string
 
 	resource.Test(t, resource.TestCase{
@@ -323,13 +408,14 @@ resource "atlassian_jira_project" "test" {
 		CheckDestroy:             testCheckPriorityDestroyed,
 		Steps: []resource.TestStep{
 			{
-				Config: project + fmt.Sprintf(`
+				Config: keep + fmt.Sprintf(`
 resource "atlassian_jira_priority" "test" {
-  name         = %q
-  status_color = "#4a6785"
-  avatar_id    = %s
+  name            = %q
+  status_color    = "#ff991f"
+  avatar_id       = %s
+  replace_with_id = atlassian_jira_priority.keep.id
 }
-`, rName, systemPriorityAvatarIDs(t)[0]),
+`, rName, avatarID),
 				Check: func(s *terraform.State) error {
 					deletedID = s.RootModule().Resources[priorityAddress].Primary.ID
 					if err := issue.create(projectKey, deletedID); err != nil {
@@ -339,15 +425,10 @@ resource "atlassian_jira_priority" "test" {
 				},
 			},
 			{
-				Config: project,
-				Check: func(*terraform.State) error {
-					got, err := issue.priority()
-					if err != nil {
-						return err
-					}
-					t.Logf("after the delete, issue %s has priority %q", issue.key, got)
-					if got == "" || got == deletedID {
-						return fmt.Errorf("issue %s has priority %q, want another than the deleted %s", issue.key, got, deletedID)
+				Config: keep,
+				Check: func(s *terraform.State) error {
+					if err := issue.hasPriorityOf(keepAddress)(s); err != nil {
+						return fmt.Errorf("after deleting priority %s: %w", deletedID, err)
 					}
 					return issue.remove()
 				},
