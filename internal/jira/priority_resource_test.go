@@ -3,6 +3,7 @@ package jira_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -15,7 +16,8 @@ import (
 )
 
 // priorityMock is a fake of Jira's priority API with one priority, 10100.
-// Deleting it answers 303 with a task, as Jira does.
+// Creating it puts it in the default priority scheme 1, whose default
+// priority is 3, and deleting it answers 303 with a task, as Jira does.
 type priorityMock struct {
 	mu       sync.Mutex
 	t        *testing.T
@@ -27,6 +29,10 @@ type priorityMock struct {
 	taskRead int
 	// searches are the names the priority searches asked for.
 	searches []string
+	// inDefault is whether the default priority scheme holds 10100.
+	inDefault bool
+	// schemeUpdates are the bodies of the default scheme's updates.
+	schemeUpdates []string
 }
 
 func newPriorityMock(t *testing.T) *priorityMock {
@@ -62,6 +68,7 @@ func (m *priorityMock) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.exists = true
+		m.inDefault = true
 		m.priority = map[string]interface{}{"id": "10100", "self": "x", "description": "", "isDefault": false}
 		m.apply(body)
 		w.WriteHeader(http.StatusCreated)
@@ -92,6 +99,11 @@ func (m *priorityMock) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if m.inDefault {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"errorMessages":["Priority is still in use."],"errors":{}}`))
+			return
+		}
 		m.exists = false
 		w.Header().Set("Location", "/rest/api/3/task/20")
 		w.WriteHeader(http.StatusSeeOther)
@@ -100,6 +112,36 @@ func (m *priorityMock) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/task/20":
 		m.taskRead++
 		_, _ = w.Write([]byte(`{"id":"20","status":"COMPLETE"}`))
+
+	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/priority/search" && r.URL.Query().Get("id") != "":
+		schemes := ""
+		if m.inDefault {
+			schemes = `{"id":"1","name":"Default priority scheme"}`
+		}
+		if !m.exists || r.URL.Query().Get("id") != "10100" {
+			_, _ = w.Write([]byte(`{"isLast":true,"values":[]}`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"isLast":true,"values":[{"id":"10100","name":"Urgent","schemes":{"values":[%s]}}]}`, schemes)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/priorityscheme":
+		_, _ = w.Write([]byte(`{"isLast":true,"values":[{"id":"1","name":"Default priority scheme","defaultPriorityId":"3","isDefault":true}]}`))
+
+	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/priorityscheme/1/priorities":
+		_, _ = w.Write([]byte(`{"isLast":true,"values":[{"id":"2","name":"High"},{"id":"3","name":"Medium"},{"id":"10100","name":"Urgent"}]}`))
+
+	case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/priorityscheme/mappings":
+		_, _ = w.Write([]byte(`{"isLast":true,"values":[{"id":"10100","name":"Urgent"}]}`))
+
+	case r.Method == http.MethodPut && r.URL.Path == "/rest/api/3/priorityscheme/1":
+		raw, _ := io.ReadAll(r.Body)
+		m.schemeUpdates = append(m.schemeUpdates, string(raw))
+		m.inDefault = false
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"task":{"id":"21"}}`))
+
+	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/task/21":
+		_, _ = w.Write([]byte(`{"id":"21","status":"COMPLETE"}`))
 
 	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/priority/search":
 		m.searches = append(m.searches, r.URL.Query().Get("priorityName"))
@@ -153,22 +195,63 @@ func (m *priorityMock) checkBody(i int, want map[string]interface{}) resource.Te
 	}
 }
 
+// checkDeleted checks that the priority left the default priority scheme
+// with the update, and was deleted with one task.
+func (m *priorityMock) checkDeleted(wantUpdate string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.exists || m.deletes != 1 || m.taskRead != 1 {
+			return fmt.Errorf("after destroy: exists %t, %d deletes, %d task reads; want gone, 1 and 1",
+				m.exists, m.deletes, m.taskRead)
+		}
+		if len(m.schemeUpdates) != 1 || m.schemeUpdates[0] != wantUpdate {
+			return fmt.Errorf("default scheme updates %q, want [%s]", m.schemeUpdates, wantUpdate)
+		}
+		return nil
+	}
+}
+
 const priorityAddress = "atlassian_jira_priority.test"
+
+// TestAccPriorityResource_replaceWith gives the issues of the deleted
+// priority in the default scheme's projects the replace_with_id priority.
+func TestAccPriorityResource_replaceWith(t *testing.T) {
+	m := newPriorityMock(t)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		CheckDestroy:             m.checkDeleted(`{"priorities":{"remove":{"ids":[10100]}},"mappings":{"in":{"10100":2}}}`),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "atlassian_jira_priority" "test" {
+  name            = "Urgent"
+  status_color    = "#d04437"
+  avatar_id       = 10501
+  replace_with_id = "2"
+}
+`,
+				Check: resource.TestCheckResourceAttr(priorityAddress, "replace_with_id", "2"),
+			},
+			{
+				ResourceName:            priorityAddress,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"replace_with_id"},
+			},
+		},
+	})
+}
 
 func TestAccPriorityResource_basic(t *testing.T) {
 	m := newPriorityMock(t)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
-		CheckDestroy: func(*terraform.State) error {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if m.exists || m.deletes != 1 || m.taskRead != 1 {
-				return fmt.Errorf("after destroy: exists %t, %d deletes, %d task reads; want gone, 1 and 1",
-					m.exists, m.deletes, m.taskRead)
-			}
-			return nil
-		},
+		// The priority leaves the default scheme, its issues get the
+		// scheme's default priority 3, and then it is deleted.
+		CheckDestroy: m.checkDeleted(`{"priorities":{"remove":{"ids":[10100]}},"mappings":{"in":{"10100":3}}}`),
 		Steps: []resource.TestStep{
 			{
 				Config: `

@@ -38,12 +38,13 @@ type priorityResource struct {
 }
 
 type priorityResourceModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	StatusColor types.String `tfsdk:"status_color"`
-	AvatarID    types.Int64  `tfsdk:"avatar_id"`
-	IconURL     types.String `tfsdk:"icon_url"`
+	ID            types.String `tfsdk:"id"`
+	Name          types.String `tfsdk:"name"`
+	Description   types.String `tfsdk:"description"`
+	StatusColor   types.String `tfsdk:"status_color"`
+	AvatarID      types.Int64  `tfsdk:"avatar_id"`
+	IconURL       types.String `tfsdk:"icon_url"`
+	ReplaceWithID types.String `tfsdk:"replace_with_id"`
 }
 
 // priorityAPIResponse is the Jira priority as GET /rest/api/3/priority/{id}
@@ -73,10 +74,12 @@ func (r *priorityResource) Metadata(_ context.Context, req resource.MetadataRequ
 
 func (r *priorityResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a Jira Cloud issue priority. Jira adds a new priority to the default priority " +
-			"scheme. Deleting a priority is a task in Jira, which the provider waits for. Jira refuses to " +
-			"delete a priority that is still in use; move the issues off it first, for example by removing " +
-			"it from a priority scheme with `in_mappings`.",
+		Description: "Manages a Jira Cloud issue priority. Jira adds every new priority to the default " +
+			"priority scheme, and refuses to delete a priority that a priority scheme holds. So the delete " +
+			"first takes the priority out of the default scheme, and the issues there that have it get " +
+			"`replace_with_id`; then it deletes the priority. Both are tasks in Jira, which the provider " +
+			"waits for. Another priority scheme must drop the priority first, with `in_mappings` for its " +
+			"issues: a scheme that refers to the priority does so before Terraform deletes it.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The ID of the priority.",
@@ -116,6 +119,16 @@ func (r *priorityResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"icon_url": schema.StringAttribute{
 				Description: "The URL of the priority's icon.",
 				Computed:    true,
+			},
+			"replace_with_id": schema.StringAttribute{
+				Description: "The ID of the priority that issues with this one get when it is deleted, in the " +
+					"projects of the default priority scheme. It must be in that scheme. When unset, they get " +
+					"the default scheme's default priority. Only the delete uses it: Jira does not keep it, so " +
+					"it is not read back or imported, and changing it changes nothing in Jira.",
+				Optional: true,
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(numericIDPattern, "must be a numeric priority ID"),
+				},
 			},
 		},
 	}
@@ -274,8 +287,8 @@ func (r *priorityResource) Delete(ctx context.Context, req resource.DeleteReques
 		return
 	}
 
-	// A 404 means the priority was deleted out-of-band; treat it as success.
-	if _, err := deleteWithTask(ctx, r.client, priorityPath(state.ID.ValueString()), "the delete"); err != nil {
+	// A priority deleted out-of-band counts as deleted.
+	if err := deletePriority(ctx, r.client, state.ID.ValueString(), state.ReplaceWithID.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Error deleting priority", err.Error())
 	}
 }
