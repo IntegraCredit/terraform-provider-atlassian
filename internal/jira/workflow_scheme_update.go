@@ -2,13 +2,9 @@ package jira
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
-	"net/url"
-	"path"
 	"slices"
 	"strings"
 
@@ -241,86 +237,10 @@ func statusMappingsFor(required workflowSchemeRequiredMappings, configured []wor
 	return overrides, missing, unused
 }
 
-// workflowSchemeTask is the part of a Jira task sendTaskRequest reads. Jira
-// answers a request that moves issues with 303: the task in the body and the
-// task's URL in the Location header.
-type workflowSchemeTask struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Message string `json:"message"`
-}
-
-// taskIDFromLocation returns the task ID at the end of a task URL, such as
-// https://example.atlassian.net/rest/api/3/task/10010. It returns "" when the
-// URL names no task.
-func taskIDFromLocation(location string) string {
-	u, err := url.Parse(location)
-	if err != nil {
-		return ""
-	}
-	dir, id := path.Split(u.Path)
-	if !strings.HasSuffix(dir, "/task/") {
-		return ""
-	}
-	return id
-}
-
 // sendWorkflowSchemeUpdate sends the update and waits for the task that moves
 // issues, if Jira starts one.
 func (r *workflowSchemeResource) sendWorkflowSchemeUpdate(ctx context.Context, body workflowSchemeUpdateRequest) error {
 	return sendTaskRequest(ctx, r.client, "/rest/api/3/workflowscheme/update", body, "the update")
-}
-
-// sendTaskRequest posts body to apiPath and waits for the task that moves
-// issues, if Jira starts one. Jira answers with 303 then: the task in the
-// body and the task's URL in the Location header. what names the request in
-// errors, such as "the update".
-func sendTaskRequest(ctx context.Context, client *atlassian.Client, apiPath string, body interface{}, what string) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("marshaling request body: %w", err)
-	}
-	// The client does not follow Jira's redirect to the task. If it did, and
-	// the task read were rate limited, it would send the request again.
-	// WaitForTask reads the task instead.
-	resp, err := client.Do(ctx, http.MethodPost, apiPath, payload, atlassian.NoRedirect())
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("reading Jira's answer: %w", err)
-	}
-	// The client does not retry this POST after a server error, because Jira
-	// may have applied the request before it failed.
-	if resp.StatusCode >= 500 {
-		return fmt.Errorf("%s got a server error (HTTP %d) and may have applied in Jira; "+
-			"plan again to see what Jira holds: %s", what, resp.StatusCode, raw)
-	}
-	if resp.StatusCode != http.StatusSeeOther && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return fmt.Errorf("%s was refused (HTTP %d): %s", what, resp.StatusCode, raw)
-	}
-
-	var task workflowSchemeTask
-	if len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &task); err != nil {
-			return fmt.Errorf("decoding Jira's answer %q: %w", string(raw), err)
-		}
-	}
-	if task.ID == "" && resp.StatusCode == http.StatusSeeOther {
-		task.ID = taskIDFromLocation(resp.Header.Get("Location"))
-	}
-	if task.ID == "" {
-		if resp.StatusCode == http.StatusSeeOther {
-			return fmt.Errorf("%s started a task that Jira did not name", what)
-		}
-		return nil
-	}
-	if err := client.WaitForTask(ctx, task.ID); err != nil {
-		return fmt.Errorf("moving issues to their new statuses: %w", err)
-	}
-	return nil
 }
 
 // readSettledWorkflowScheme reads the scheme once any task Jira runs on it
