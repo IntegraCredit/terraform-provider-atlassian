@@ -104,19 +104,26 @@ type prioritySchemeUpdateRequest struct {
 
 // prioritySchemeMappingsRequest is the body of POST
 // /rest/api/3/priorityscheme/mappings, which lists the priorities that need
-// an "in" mapping for a change.
+// an "in" mapping for a change. Jira answers HTTP 500 when the priorities or
+// the projects are missing, so both are sent, with empty lists when nothing
+// changes.
 type prioritySchemeMappingsRequest struct {
-	SchemeID   int64                     `json:"schemeId"`
-	StartAt    int                       `json:"startAt"`
-	MaxResults int                       `json:"maxResults"`
-	Priorities *prioritySchemeMappingIDs `json:"priorities,omitempty"`
-	Projects   *prioritySchemeMappingIDs `json:"projects,omitempty"`
+	SchemeID   int64                           `json:"schemeId"`
+	StartAt    int                             `json:"startAt"`
+	MaxResults int                             `json:"maxResults"`
+	Priorities prioritySchemeMappingPriorities `json:"priorities"`
+	Projects   prioritySchemeMappingProjects   `json:"projects"`
 }
 
-// prioritySchemeMappingIDs are the priorities or projects a change adds and removes.
-type prioritySchemeMappingIDs struct {
-	Add    []int64 `json:"add,omitempty"`
-	Remove []int64 `json:"remove,omitempty"`
+// prioritySchemeMappingPriorities are the priorities a change adds and removes.
+type prioritySchemeMappingPriorities struct {
+	Add    []int64 `json:"add"`
+	Remove []int64 `json:"remove"`
+}
+
+// prioritySchemeMappingProjects are the projects a change adds.
+type prioritySchemeMappingProjects struct {
+	Add []int64 `json:"add"`
 }
 
 // missingPriorityMappingsError says which priorities a change needs an "in"
@@ -285,23 +292,14 @@ func prioritiesNeedingMapping(ctx context.Context, client *atlassian.Client, sch
 		return nil, fmt.Errorf("priority scheme ID %q is not a number", schemeID)
 	}
 	body := prioritySchemeMappingsRequest{SchemeID: scheme, MaxResults: 50}
-	if len(addPriorities) > 0 || len(removePriorities) > 0 {
-		add, err := parseIDs(addPriorities)
-		if err != nil {
-			return nil, err
-		}
-		remove, err := parseIDs(removePriorities)
-		if err != nil {
-			return nil, err
-		}
-		body.Priorities = &prioritySchemeMappingIDs{Add: add, Remove: remove}
+	if body.Priorities.Add, err = parseIDs(addPriorities); err != nil {
+		return nil, err
 	}
-	if len(addProjects) > 0 {
-		add, err := parseIDs(addProjects)
-		if err != nil {
-			return nil, err
-		}
-		body.Projects = &prioritySchemeMappingIDs{Add: add}
+	if body.Priorities.Remove, err = parseIDs(removePriorities); err != nil {
+		return nil, err
+	}
+	if body.Projects.Add, err = parseIDs(addProjects); err != nil {
+		return nil, err
 	}
 
 	needed := map[string]string{}
