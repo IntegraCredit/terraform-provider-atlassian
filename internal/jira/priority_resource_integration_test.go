@@ -83,34 +83,37 @@ func deleteJiraTask(ctx context.Context, client *atlassian.Client, apiPath strin
 	return client.WaitForTask(ctx, task.ID)
 }
 
-// systemPriorityAvatarID returns the ID of one of Jira's system avatars for
-// priorities.
-func systemPriorityAvatarID(client *atlassian.Client) (string, error) {
+// systemPriorityAvatarIDs returns the IDs of Jira's system avatars for
+// priorities, at least one.
+func systemPriorityAvatarIDs(t *testing.T) []string {
+	t.Helper()
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
 	var avatars struct {
 		System []struct {
 			ID json.Number `json:"id"`
 		} `json:"system"`
 	}
 	if err := client.Get(context.Background(), "/rest/api/3/avatar/priority/system", &avatars); err != nil {
-		return "", fmt.Errorf("listing the system priority avatars: %w", err)
+		t.Fatalf("listing the system priority avatars: %s", err)
 	}
-	if len(avatars.System) == 0 {
-		return "", fmt.Errorf("no system priority avatars are listed")
+	ids := make([]string, 0, len(avatars.System))
+	for _, avatar := range avatars.System {
+		ids = append(ids, avatar.ID.String())
 	}
-	return avatars.System[len(avatars.System)-1].ID.String(), nil
+	if len(ids) == 0 {
+		t.Fatal("no system priority avatars are listed")
+	}
+	return ids
 }
 
 func TestIntegrationPriorityResource_basic(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
-	client, err := testutil.SweepClient()
-	if err != nil {
-		t.Fatalf("creating client: %s", err)
-	}
-	avatarID, err := systemPriorityAvatarID(client)
-	if err != nil {
-		t.Fatal(err)
-	}
+	avatars := systemPriorityAvatarIDs(t)
+	firstAvatarID, avatarID := avatars[0], avatars[len(avatars)-1]
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -122,12 +125,14 @@ resource "atlassian_jira_priority" "test" {
   name         = %q
   description  = "Integration test priority (run %s)"
   status_color = "#4a6785"
+  avatar_id    = %s
 }
-`, rName, testutil.RunID()),
+`, rName, testutil.RunID(), firstAvatarID),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet(priorityAddress, "id"),
 					resource.TestCheckResourceAttr(priorityAddress, "name", rName),
 					resource.TestCheckResourceAttr(priorityAddress, "status_color", "#4a6785"),
+					resource.TestCheckResourceAttr(priorityAddress, "avatar_id", firstAvatarID),
 					resource.TestCheckResourceAttrSet(priorityAddress, "icon_url"),
 				),
 			},
@@ -165,6 +170,7 @@ data "atlassian_jira_priority" "test" {
 func TestIntegrationPriorityResource_disappears(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
+	avatarID := systemPriorityAvatarIDs(t)[0]
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -175,8 +181,9 @@ func TestIntegrationPriorityResource_disappears(t *testing.T) {
 resource "atlassian_jira_priority" "test" {
   name         = %q
   status_color = "#4a6785"
+  avatar_id    = %s
 }
-`, rName),
+`, rName, avatarID),
 				Check: func(s *terraform.State) error {
 					client, err := testutil.SweepClient()
 					if err != nil {
@@ -320,8 +327,9 @@ resource "atlassian_jira_project" "test" {
 resource "atlassian_jira_priority" "test" {
   name         = %q
   status_color = "#4a6785"
+  avatar_id    = %s
 }
-`, rName),
+`, rName, systemPriorityAvatarIDs(t)[0]),
 				Check: func(s *terraform.State) error {
 					deletedID = s.RootModule().Resources[priorityAddress].Primary.ID
 					if err := issue.create(projectKey, deletedID); err != nil {

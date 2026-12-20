@@ -16,6 +16,8 @@ resource "atlassian_jira_priority" "urgent" {
   name         = "Urgent"
   description  = "Drop everything else."
   status_color = "#d04437"
+  # One of the avatar IDs GET /rest/api/3/avatar/priority/system lists.
+  avatar_id = 10500
 }
 ```
 
@@ -24,12 +26,12 @@ resource "atlassian_jira_priority" "urgent" {
 
 ### Required
 
+- `avatar_id` (Number) The ID of the priority's icon: one of the avatars of type priority, such as those GET /rest/api/3/avatar/priority/system lists. Jira needs one to create a priority.
 - `name` (String) The name of the priority. Must be unique.
 - `status_color` (String) The color of the priority, in 3-digit or 6-digit hexadecimal format, such as "#d04437".
 
 ### Optional
 
-- `avatar_id` (Number) The ID of the priority's icon, one of the avatars of type priority, such as those GET /rest/api/3/avatar/priority/system lists. When unset, Jira picks one.
 - `description` (String) The description of the priority.
 
 ### Read-Only

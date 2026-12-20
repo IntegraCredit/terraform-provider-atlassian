@@ -101,15 +101,17 @@ func sweepPriorityScheme(ctx context.Context, client *atlassian.Client, id, name
 }
 
 // prioritySchemeTestPriorities creates priorities a, b and c.
-func prioritySchemeTestPriorities(name string) string {
+func prioritySchemeTestPriorities(t *testing.T, name string) string {
+	avatarID := systemPriorityAvatarIDs(t)[0]
 	config := ""
 	for _, p := range []string{"a", "b", "c"} {
 		config += fmt.Sprintf(`
 resource "atlassian_jira_priority" "%[2]s" {
   name         = "%[1]s-%[2]s"
   status_color = "#4a6785"
+  avatar_id    = %[3]s
 }
-`, name, p)
+`, name, p, avatarID)
 	}
 	return config
 }
@@ -117,7 +119,7 @@ resource "atlassian_jira_priority" "%[2]s" {
 func TestIntegrationPrioritySchemeResource_basic(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
-	priorities := prioritySchemeTestPriorities(rName)
+	priorities := prioritySchemeTestPriorities(t, rName)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -214,7 +216,7 @@ func TestIntegrationPrioritySchemeResource_projects(t *testing.T) {
 		}
 	})
 
-	base := prioritySchemeTestPriorities(rName) + fmt.Sprintf(`
+	base := prioritySchemeTestPriorities(t, rName) + fmt.Sprintf(`
 resource "atlassian_jira_project" "test" {
   key              = %q
   name             = %q

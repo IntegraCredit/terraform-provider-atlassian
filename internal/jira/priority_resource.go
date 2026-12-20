@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -110,13 +109,9 @@ func (r *priorityResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				},
 			},
 			"avatar_id": schema.Int64Attribute{
-				Description: "The ID of the priority's icon, one of the avatars of type priority, such as those " +
-					"GET /rest/api/3/avatar/priority/system lists. When unset, Jira picks one.",
-				Optional: true,
-				Computed: true,
-				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.UseStateForUnknown(),
-				},
+				Description: "The ID of the priority's icon: one of the avatars of type priority, such as those " +
+					"GET /rest/api/3/avatar/priority/system lists. Jira needs one to create a priority.",
+				Required: true,
 			},
 			"icon_url": schema.StringAttribute{
 				Description: "The URL of the priority's icon.",
@@ -166,15 +161,6 @@ func (m priorityResourceModel) writeRequest(clearDescription bool) priorityWrite
 	return body
 }
 
-// setComputed fills the values Jira picks from what it holds: the icon, and
-// the avatar when the plan does not set one.
-func (m *priorityResourceModel) setComputed(result *priorityAPIResponse) {
-	m.IconURL = types.StringValue(result.IconURL)
-	if m.AvatarID.IsNull() || m.AvatarID.IsUnknown() {
-		m.AvatarID = types.Int64PointerValue(result.AvatarID)
-	}
-}
-
 // readPriority returns the priority, or nil when Jira does not have it.
 func (r *priorityResource) readPriority(ctx context.Context, id string) (*priorityAPIResponse, error) {
 	var result priorityAPIResponse
@@ -204,7 +190,7 @@ func (r *priorityResource) Create(ctx context.Context, req resource.CreateReques
 	}
 	plan.ID = types.StringValue(created.ID)
 
-	// Jira answers the create with the ID alone; read the icon it gave.
+	// Jira answers the create with the ID alone; read the icon URL it gave.
 	result, err := r.readPriority(ctx, created.ID)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading the created priority", err.Error())
@@ -215,7 +201,7 @@ func (r *priorityResource) Create(ctx context.Context, req resource.CreateReques
 			fmt.Sprintf("Jira created priority %s but does not find it.", created.ID))
 		return
 	}
-	plan.setComputed(result)
+	plan.IconURL = types.StringValue(result.IconURL)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -276,7 +262,7 @@ func (r *priorityResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 	plan.ID = state.ID
-	plan.setComputed(result)
+	plan.IconURL = types.StringValue(result.IconURL)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }

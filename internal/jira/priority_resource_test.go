@@ -56,12 +56,14 @@ func (m *priorityMock) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"errorMessages":["name and statusColor are required"]}`))
 			return
 		}
+		if body["avatarId"] == nil && body["iconUrl"] == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errorMessages":[],"errors":{"iconUrl and avatarId":"The avatarId and iconUrl are both not provided."}}`))
+			return
+		}
 		m.exists = true
 		m.priority = map[string]interface{}{"id": "10100", "self": "x", "description": "", "isDefault": false}
 		m.apply(body)
-		if _, ok := body["avatarId"]; !ok {
-			m.priority["avatarId"] = 10501
-		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"10100"}`))
 
@@ -130,8 +132,6 @@ func (m *priorityMock) apply(body map[string]interface{}) {
 	}
 	if avatarID, ok := body["avatarId"]; ok {
 		m.priority["iconUrl"] = fmt.Sprintf("https://x/avatar/%v", avatarID)
-	} else if _, ok := m.priority["iconUrl"]; !ok {
-		m.priority["iconUrl"] = "https://x/avatar/10501"
 	}
 }
 
@@ -175,6 +175,7 @@ func TestAccPriorityResource_basic(t *testing.T) {
 resource "atlassian_jira_priority" "test" {
   name         = "Urgent"
   status_color = "#D04437"
+  avatar_id    = 10501
 }
 `,
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -184,8 +185,8 @@ resource "atlassian_jira_priority" "test" {
 					resource.TestCheckResourceAttr(priorityAddress, "status_color", "#D04437"),
 					resource.TestCheckResourceAttr(priorityAddress, "avatar_id", "10501"),
 					resource.TestCheckResourceAttr(priorityAddress, "icon_url", "https://x/avatar/10501"),
-					// No description and no avatar: Jira picks the icon.
-					m.checkBody(0, map[string]interface{}{"name": "Urgent", "statusColor": "#D04437"}),
+					// No description: the create leaves it out.
+					m.checkBody(0, map[string]interface{}{"name": "Urgent", "statusColor": "#D04437", "avatarId": 10501}),
 				),
 			},
 			{
@@ -242,6 +243,7 @@ func TestAccPriorityResource_statusColorCase(t *testing.T) {
 resource "atlassian_jira_priority" "test" {
   name         = "Urgent"
   status_color = "#D04437"
+  avatar_id    = 10501
 }
 `
 
@@ -276,6 +278,7 @@ func TestAccPriorityResource_disappears(t *testing.T) {
 resource "atlassian_jira_priority" "test" {
   name         = "Urgent"
   status_color = "#d04437"
+  avatar_id    = 10501
 }
 `,
 				Check: func(*terraform.State) error {
@@ -301,6 +304,7 @@ func TestAccPriorityResource_invalidStatusColor(t *testing.T) {
 resource "atlassian_jira_priority" "test" {
   name         = "Urgent"
   status_color = "red"
+  avatar_id    = 10501
 }
 `,
 				ExpectError: regexp.MustCompile(`must be a color such as`),
