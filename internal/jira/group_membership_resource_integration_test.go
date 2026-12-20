@@ -334,23 +334,34 @@ func testIsGroupMember(ctx context.Context, client *atlassian.Client, groupID, a
 const (
 	groupMemberSettleTimeout = time.Minute
 	groupMemberSettlePoll    = 2 * time.Second
+	// groupMemberSettleReads is how many answers in a row must agree. One
+	// answer is not enough: Jira has said a removed member was gone, then
+	// listed them again on the provider's next reads.
+	groupMemberSettleReads = 5
 )
 
 // testWaitGroupMember waits until Jira agrees whether the account is a member
-// of the group: Jira's groups are eventually consistent.
+// of the group, groupMemberSettleReads times in a row: Jira's groups are
+// eventually consistent.
 func testWaitGroupMember(client *atlassian.Client, groupID, accountID string, want bool) error {
 	deadline := time.Now().Add(groupMemberSettleTimeout)
+	agreed := 0
 	for {
 		got, err := testIsGroupMember(context.Background(), client, groupID, accountID)
 		if err != nil {
 			return fmt.Errorf("checking the members of group %s: %w", groupID, err)
 		}
 		if got == want {
+			agreed++
+		} else {
+			agreed = 0
+		}
+		if agreed == groupMemberSettleReads {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("user %s is a member of group %s: %t after %s, want %t",
-				accountID, groupID, got, groupMemberSettleTimeout, want)
+			return fmt.Errorf("after %s, Jira had not answered %d times in a row that user %s is a member of group %s: %t (last answer: %t)",
+				groupMemberSettleTimeout, groupMemberSettleReads, accountID, groupID, want, got)
 		}
 		time.Sleep(groupMemberSettlePoll)
 	}
