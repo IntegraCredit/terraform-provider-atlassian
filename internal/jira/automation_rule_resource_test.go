@@ -442,7 +442,7 @@ resource "atlassian_jira_automation_rule" "t" {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			resource.UnitTest(t, resource.TestCase{
+			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 				Steps: []resource.TestStep{
 					{
@@ -467,7 +467,7 @@ func TestAccAutomationRuleResource_unsupportedScope(t *testing.T) {
 		"ruleScopeARIs": []any{"ari:cloud:jira-servicedesk:" + jira.FakeAutomationCloudID + ":operation-team/42"},
 	})
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -486,7 +486,7 @@ func TestAccAutomationRuleResource_unsupportedScope(t *testing.T) {
 func TestAccAutomationRuleResource_missingKeyHint(t *testing.T) {
 	fake := useFakeAutomation(t)
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -569,7 +569,7 @@ func TestAccAutomationRuleDataSource_errors(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			resource.UnitTest(t, resource.TestCase{
+			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 				Steps:                    []resource.TestStep{{Config: tc.config, ExpectError: regexp.MustCompile(tc.err)}},
 			})
