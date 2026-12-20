@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -309,12 +310,28 @@ func (i *priorityTestIssue) create(projectKey, priorityID string) error {
 		"project": map[string]string{"key": projectKey}, "issuetype": map[string]string{"id": issueType},
 		"priority": map[string]string{"id": priorityID}, "summary": "Priority integration test",
 	}}
-	if err := i.client.Post(ctx, "/rest/api/3/issue", body, &created); err != nil {
-		return fmt.Errorf("creating issue: %w", err)
+	// Jira adds a new priority to the default priority scheme a moment
+	// after it answers the create, and until then refuses it for the
+	// scheme's projects.
+	deadline := time.Now().Add(priorityIssueTimeout)
+	for {
+		err := i.client.Post(ctx, "/rest/api/3/issue", body, &created)
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "The priority selected is invalid") || time.Now().After(deadline) {
+			return fmt.Errorf("creating issue: %w", err)
+		}
+		time.Sleep(priorityIssuePoll)
 	}
 	i.key = created.Key
 	return nil
 }
+
+const (
+	priorityIssueTimeout = time.Minute
+	priorityIssuePoll    = 2 * time.Second
+)
 
 // priority returns the ID of the issue's priority.
 func (i *priorityTestIssue) priority() (string, error) {
