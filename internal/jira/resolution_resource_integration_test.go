@@ -67,28 +67,64 @@ func sweepResolutions(_ string) error {
 	return nil
 }
 
-// TestIntegrationResolutionResource_basic creates two resolutions, and
-// deletes the first with the second as its replacement.
+// siteResolutionID returns a resolution the tests did not create, Jira's
+// default if it has one. The test resolutions name it as their replacement:
+// a site need not have a default resolution, and Jira's delete needs one.
+func siteResolutionID(t *testing.T) string {
+	t.Helper()
+	client, err := testutil.SweepClient()
+	if err != nil {
+		t.Fatalf("creating client: %s", err)
+	}
+	values, err := client.GetAllPages(context.Background(), "/rest/api/3/resolution/search")
+	if err != nil {
+		t.Fatalf("listing resolutions: %s", err)
+	}
+	found := ""
+	for _, raw := range values {
+		var resolution struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Default bool   `json:"default"`
+		}
+		if err := json.Unmarshal(raw, &resolution); err != nil {
+			t.Fatalf("reading a resolution: %s", err)
+		}
+		if strings.HasPrefix(resolution.Name, "tf-acc-test-") {
+			continue
+		}
+		if resolution.Default {
+			return resolution.ID
+		}
+		if found == "" {
+			found = resolution.ID
+		}
+	}
+	if found == "" {
+		t.Fatal("the site has no resolution the tests did not create")
+	}
+	return found
+}
+
+// TestIntegrationResolutionResource_basic creates, imports, updates and
+// deletes a resolution, with one of the site's resolutions as its
+// replacement.
 func TestIntegrationResolutionResource_basic(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
+	replacementID := siteResolutionID(t)
 	config := func(name, description string) string {
 		return fmt.Sprintf(`
-resource "atlassian_jira_resolution" "keep" {
-  name        = "%[1]s-keep"
-  description = "Integration test replacement (run %[3]s)"
-}
-
 resource "atlassian_jira_resolution" "test" {
   name            = %[1]q
   description     = %[2]q
-  replace_with_id = atlassian_jira_resolution.keep.id
+  replace_with_id = %[3]q
 }
 
 data "atlassian_jira_resolution" "test" {
   name = atlassian_jira_resolution.test.name
 }
-`, name, description, testutil.RunID())
+`, name, description, replacementID)
 	}
 
 	resource.Test(t, resource.TestCase{
@@ -101,7 +137,7 @@ data "atlassian_jira_resolution" "test" {
 					resource.TestCheckResourceAttrSet(resolutionAddress, "id"),
 					resource.TestCheckResourceAttr(resolutionAddress, "name", rName),
 					resource.TestCheckResourceAttr(resolutionAddress, "description", "Integration test resolution"),
-					resource.TestCheckResourceAttrPair(resolutionAddress, "replace_with_id", "atlassian_jira_resolution.keep", "id"),
+					resource.TestCheckResourceAttr(resolutionAddress, "replace_with_id", replacementID),
 					resource.TestCheckResourceAttrPair("data.atlassian_jira_resolution.test", "id", resolutionAddress, "id"),
 					resource.TestCheckResourceAttr("data.atlassian_jira_resolution.test", "description", "Integration test resolution"),
 					resource.TestCheckResourceAttr("data.atlassian_jira_resolution.test", "is_default", "false"),
@@ -128,6 +164,7 @@ data "atlassian_jira_resolution" "test" {
 func TestIntegrationResolutionResource_disappears(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
+	replacementID := siteResolutionID(t)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -135,22 +172,18 @@ func TestIntegrationResolutionResource_disappears(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: fmt.Sprintf(`
-resource "atlassian_jira_resolution" "keep" {
-  name = "%[1]s-keep"
-}
-
 resource "atlassian_jira_resolution" "test" {
-  name            = %[1]q
-  replace_with_id = atlassian_jira_resolution.keep.id
+  name            = %q
+  replace_with_id = %q
 }
-`, rName),
+`, rName, replacementID),
 				Check: func(s *terraform.State) error {
 					client, err := testutil.SweepClient()
 					if err != nil {
 						return err
 					}
 					apiPath := "/rest/api/3/resolution/" + atlassian.PathEscape(s.RootModule().Resources[resolutionAddress].Primary.ID) +
-						"?replaceWith=" + atlassian.QueryEscape(s.RootModule().Resources["atlassian_jira_resolution.keep"].Primary.ID)
+						"?replaceWith=" + atlassian.QueryEscape(replacementID)
 					return deleteJiraTask(context.Background(), client, apiPath)
 				},
 				ExpectNonEmptyPlan: true,
@@ -166,6 +199,7 @@ func TestIntegrationWorkflowResource_resolutionRule(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
 	const address = "atlassian_jira_workflow.test"
+	replacementID := siteResolutionID(t)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
@@ -178,13 +212,9 @@ func TestIntegrationWorkflowResource_resolutionRule(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: transitionsTestStatusesConfig(rName) + fmt.Sprintf(`
-resource "atlassian_jira_resolution" "keep" {
-  name = "%[1]s-keep"
-}
-
 resource "atlassian_jira_resolution" "done" {
   name            = "%[1]s-done"
-  replace_with_id = atlassian_jira_resolution.keep.id
+  replace_with_id = %[3]q
 }
 
 data "atlassian_jira_resolution" "done" {
@@ -218,7 +248,7 @@ resource "atlassian_jira_workflow" "test" {
     }
   }
 }
-`, rName, testutil.RunID()),
+`, rName, testutil.RunID(), replacementID),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPair(address, "transitions.11.actions.0.parameters.value",
 						"atlassian_jira_resolution.done", "id"),
