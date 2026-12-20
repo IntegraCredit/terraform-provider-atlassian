@@ -42,6 +42,11 @@ var lockConflictMessages = []string{
 // server error or a lock conflict. Tests replace it so they do not wait.
 var backoff = exponentialBackoff
 
+// DefaultAPIGatewayURL is the base URL of Atlassian's API gateway, which
+// serves the APIs that a site does not serve itself, such as the automation
+// rule API.
+const DefaultAPIGatewayURL = "https://api.atlassian.com"
+
 // Client is the Atlassian Cloud API client.
 type Client struct {
 	baseURL    string
@@ -49,6 +54,14 @@ type Client struct {
 	token      string
 	version    string
 	httpClient *http.Client
+	// gatewayURL is the base URL of Atlassian's API gateway.
+	gatewayURL string
+	// gateway holds what the client learns about the site for the gateway's
+	// APIs. A client made by Automation shares it with the site's client.
+	gateway *gatewayState
+	// alwaysJSON makes every request say Content-Type: application/json,
+	// even one without a body.
+	alwaysJSON bool
 }
 
 // ClientConfig holds the configuration for creating a new Client.
@@ -57,6 +70,9 @@ type ClientConfig struct {
 	User    string
 	Token   string
 	Version string
+	// APIGatewayURL is the base URL of Atlassian's API gateway. Falls back to
+	// the ATLASSIAN_API_GATEWAY_URL env var, then to DefaultAPIGatewayURL.
+	APIGatewayURL string
 	// ResponseHeaderTimeout is how long to wait for response headers before
 	// cancelling the request. Defaults to 30s. Set a shorter value in tests.
 	ResponseHeaderTimeout time.Duration
@@ -92,6 +108,14 @@ func NewClient(config ClientConfig) (*Client, error) {
 
 	baseURL := strings.TrimRight(u, "/")
 
+	gatewayURL := config.APIGatewayURL
+	if gatewayURL == "" {
+		gatewayURL = os.Getenv("ATLASSIAN_API_GATEWAY_URL")
+	}
+	if gatewayURL == "" {
+		gatewayURL = DefaultAPIGatewayURL
+	}
+
 	responseHeaderTimeout := 30 * time.Second
 	if config.ResponseHeaderTimeout > 0 {
 		responseHeaderTimeout = config.ResponseHeaderTimeout
@@ -109,6 +133,8 @@ func NewClient(config ClientConfig) (*Client, error) {
 			Timeout:   30 * time.Second,
 			Transport: transport,
 		},
+		gatewayURL: strings.TrimRight(gatewayURL, "/"),
+		gateway:    &gatewayState{},
 	}, nil
 }
 
@@ -147,7 +173,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body *byte
 	req.Header.Set("User-Agent", fmt.Sprintf("terraform-provider-atlassian/%s", c.version))
 	req.Header.Set("Accept", "application/json")
 
-	if body != nil {
+	if body != nil || c.alwaysJSON {
 		req.Header.Set("Content-Type", "application/json")
 	}
 

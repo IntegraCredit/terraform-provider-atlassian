@@ -36,6 +36,7 @@ terraform {
 | `url`     | `ATLASSIAN_URL`     | Atlassian Cloud instance URL (e.g., `https://mysite.atlassian.net`) |
 | `user`    | `ATLASSIAN_USER`    | Account email for API authentication |
 | `token`   | `ATLASSIAN_TOKEN`   | [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
+| `api_gateway_url` | `ATLASSIAN_API_GATEWAY_URL` | Atlassian's API gateway, for automation rules. Defaults to `https://api.atlassian.com` |
 
 Provider configuration takes precedence over environment variables.
 
@@ -102,6 +103,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_priority_scheme` | Priority scheme: its priorities and projects |
 | `atlassian_jira_resolution` | Issue resolution |
 | `atlassian_jira_issue_link_type` | Issue link type |
+| `atlassian_jira_automation_rule` | Automation rule: its JSON, scope and state |
 | `atlassian_confluence_space` | Confluence space |
 | `atlassian_confluence_space_permission` | Confluence space permission |
 
@@ -128,6 +130,7 @@ data "atlassian_jira_project" "existing" {
 | `atlassian_jira_priority_scheme` | Look up a priority scheme by name, with its priorities and projects |
 | `atlassian_jira_resolution` | Look up an issue resolution by name |
 | `atlassian_jira_issue_link_type` | Look up an issue link type by name |
+| `atlassian_jira_automation_rule` | Look up an automation rule by UUID or name |
 | `atlassian_confluence_space` | Look up a Confluence space by key |
 
 ## Development

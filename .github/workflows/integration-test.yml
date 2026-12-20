@@ -34,6 +34,9 @@ jobs:
           - name: Jira Workflows
             package: ./internal/jira/...
             pattern: "^TestIntegrationWorkflow"
+          - name: Jira Automation
+            package: ./internal/jira/...
+            pattern: "^TestIntegrationAutomation"
           - name: Confluence
             package: ./internal/confluence/...
             pattern: "^TestIntegration"
