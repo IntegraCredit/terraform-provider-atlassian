@@ -34,7 +34,7 @@ func TestAccUserDataSource_byEmail(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, userLookupUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -57,7 +57,7 @@ func TestAccUserDataSource_byDisplayName(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, userLookupUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -83,7 +83,7 @@ func TestAccUserDataSource_hiddenEmail(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, userLookupUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -98,7 +98,7 @@ func TestAccUserDataSource_notFound(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, userLookupUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -114,7 +114,7 @@ func TestAccUserDataSource_ambiguous(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, userLookupUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -129,7 +129,7 @@ func TestAccUserDataSource_exactlyOneOf(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, userLookupUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -163,7 +163,7 @@ func TestAccUserDataSource_paging(t *testing.T) {
 	f.LimitSearchPages(20)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -185,7 +185,7 @@ func TestAccUserDataSource_searchLimit(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, users...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{

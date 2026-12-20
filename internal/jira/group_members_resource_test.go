@@ -40,7 +40,7 @@ func TestAccGroupMembersResource_basic(t *testing.T) {
 	f.AddGroup("g1", "u2", "u3", "u4")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		CheckDestroy: func(s *terraform.State) error {
 			return checkFakeMembers(f, "g1")(s)
@@ -90,7 +90,7 @@ func TestAccGroupMembersResource_empty(t *testing.T) {
 	f.AddGroup("g1", "u2", "u4")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		CheckDestroy: func(s *terraform.State) error {
 			return checkFakeMembers(f, "g1")(s)
@@ -114,7 +114,7 @@ func TestAccGroupMembersResource_resumesAfterFailure(t *testing.T) {
 	f.AddGroup("g1", "u4")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		CheckDestroy: func(s *terraform.State) error {
 			return checkFakeMembers(f, "g1")(s)
@@ -138,7 +138,7 @@ func TestAccGroupMembersResource_groupNotFound(t *testing.T) {
 	f := jira.NewFakeJiraUsers(t, groupMembersUsers()...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -154,7 +154,7 @@ func TestAccGroupMembersResource_groupDeletedOutOfBand(t *testing.T) {
 	f.AddGroup("g1")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{

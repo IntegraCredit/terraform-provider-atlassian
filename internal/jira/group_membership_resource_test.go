@@ -51,7 +51,7 @@ func TestAccGroupMembershipResource_basic(t *testing.T) {
 	f.AddGroup("g1", "u2")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		CheckDestroy: func(s *terraform.State) error {
 			// Only the managed member leaves.
@@ -88,7 +88,7 @@ func TestAccGroupMembershipResource_alreadyMember(t *testing.T) {
 	f.AddGroup("g1", "557058:u1")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		CheckDestroy: func(s *terraform.State) error {
 			return checkFakeMembers(f, "g1")(s)
@@ -124,7 +124,7 @@ func TestAccGroupMembershipResource_deactivatedMemberOnLaterPage(t *testing.T) {
 	f.AddGroup("g1", members...)
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -145,7 +145,7 @@ func TestAccGroupMembershipResource_removedOutOfBand(t *testing.T) {
 	f.AddGroup("g1")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -170,7 +170,7 @@ func TestAccGroupMembershipResource_groupDeletedOutOfBand(t *testing.T) {
 	f.AddGroup("g1")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -197,7 +197,7 @@ func TestAccGroupMembershipResource_refused(t *testing.T) {
 	f.RefuseWrites("g1")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -215,7 +215,7 @@ func TestAccGroupMembershipResource_importInvalidID(t *testing.T) {
 
 	for _, id := range []string{"g1", "g1/", "/u2", "g1/u2/extra"} {
 		t.Run(id, func(t *testing.T) {
-			resource.UnitTest(t, resource.TestCase{
+			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 				Steps: []resource.TestStep{
 					{
@@ -237,7 +237,7 @@ func TestAccGroupMembershipResource_importNotMember(t *testing.T) {
 	f.AddGroup("g1")
 	setFakeSite(t, f.URL())
 
-	resource.UnitTest(t, resource.TestCase{
+	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
