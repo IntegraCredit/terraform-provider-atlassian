@@ -42,6 +42,23 @@ var lockConflictMessages = []string{
 // server error or a lock conflict. Tests replace it so they do not wait.
 var backoff = exponentialBackoff
 
+// ServerError is the error Do returns when a request it retries on server
+// errors gets one on its last attempt too. It keeps that answer's status and
+// body, since Jira may have applied the request before it failed.
+type ServerError struct {
+	StatusCode int
+	Body       string
+	Retries    int
+}
+
+func (e *ServerError) Error() string {
+	msg := fmt.Sprintf("server error (HTTP %d) after %d retries", e.StatusCode, e.Retries)
+	if e.Body != "" {
+		msg += ": " + e.Body
+	}
+	return msg
+}
+
 // DefaultAPIGatewayURL is the base URL of Atlassian's API gateway, which
 // serves the APIs that a site does not serve itself, such as the automation
 // rule API.
@@ -265,7 +282,8 @@ func droppedConnection(err error) bool {
 // server error (5xx) only for an idempotent request: the server may have
 // applied a POST or PATCH before it failed, and sending it again could, for
 // example, create something twice. For any other request, Do returns the
-// server error's response. It retries Jira's 409 for a change that waits on
+// server error's response. When an idempotent request still gets a server
+// error on its last attempt, Do returns a *ServerError. It retries Jira's 409 for a change that waits on
 // another, such as "Failed to acquire lock", whatever its method, because
 // Jira applied nothing; after the last retry it returns that 409's response.
 // Any other 409 is returned at once. It retries a dropped connection, while
@@ -329,10 +347,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 
 		// Server error — retry an idempotent request with exponential backoff
 		if resp.StatusCode >= 500 && retryServerErrors {
-			_ = resp.Body.Close()
 			if attempt == maxRetries {
-				return nil, fmt.Errorf("server error (HTTP %d) after %d retries", resp.StatusCode, maxRetries)
+				raw, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				return nil, &ServerError{StatusCode: resp.StatusCode, Body: string(raw), Retries: maxRetries}
 			}
+			_ = resp.Body.Close()
 			delay := backoff(attempt)
 			if err := sleepWithContext(ctx, delay); err != nil {
 				return nil, err

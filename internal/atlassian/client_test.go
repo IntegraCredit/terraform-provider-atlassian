@@ -2,6 +2,7 @@ package atlassian
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -511,6 +512,44 @@ func TestServerErrorRetry(t *testing.T) {
 				t.Errorf("status = %d, want %d", resp.StatusCode, tt.wantStatus)
 			}
 		})
+	}
+}
+
+// TestServerErrorRetriesRunOut returns a *ServerError with the last answer's
+// status and body when an idempotent request gets a server error on every
+// attempt.
+func TestServerErrorRetriesRunOut(t *testing.T) {
+	noBackoff(t)
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"errorMessages":["unavailable"]}`)) //nolint:errcheck
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	resp, err := client.Do(context.Background(), http.MethodDelete, "/priority/1", nil)
+	if resp != nil {
+		resp.Body.Close()
+		t.Errorf("got a response, want none")
+	}
+	var serverErr *ServerError
+	if !errors.As(err, &serverErr) {
+		t.Fatalf("error = %v, want a *ServerError", err)
+	}
+	if serverErr.StatusCode != http.StatusServiceUnavailable || serverErr.Body != `{"errorMessages":["unavailable"]}` ||
+		serverErr.Retries != maxRetries {
+		t.Errorf("ServerError = %+v, want 503, Jira's answer and %d retries", serverErr, maxRetries)
+	}
+	if want := "server error (HTTP 503) after 5 retries: {\"errorMessages\":[\"unavailable\"]}"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+	if got := attempts.Load(); got != maxRetries+1 {
+		t.Errorf("attempts = %d, want %d", got, maxRetries+1)
 	}
 }
 

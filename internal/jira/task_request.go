@@ -3,6 +3,7 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,6 +53,14 @@ func doTaskRequest(ctx context.Context, client *atlassian.Client, method, apiPat
 	// the task read were rate limited, it would send the request again.
 	// WaitForTask reads the task instead.
 	resp, err := client.Do(ctx, method, apiPath, payload, atlassian.NoRedirect())
+	// The client does not retry a POST after a server error, and retries
+	// other requests only a few times, so Jira may have applied the request
+	// before it failed. After its last retry the client returns a
+	// *atlassian.ServerError instead of the response.
+	var serverErr *atlassian.ServerError
+	if errors.As(err, &serverErr) {
+		return serverErr.StatusCode, taskServerError(what, serverErr.StatusCode, serverErr.Body)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -60,12 +69,8 @@ func doTaskRequest(ctx context.Context, client *atlassian.Client, method, apiPat
 	if err != nil {
 		return resp.StatusCode, fmt.Errorf("reading Jira's answer: %w", err)
 	}
-	// The client does not retry a POST after a server error, and retries
-	// other requests only a few times, so Jira may have applied the request
-	// before it failed.
 	if resp.StatusCode >= 500 {
-		return resp.StatusCode, fmt.Errorf("%s got a server error (HTTP %d) and may have applied in Jira; "+
-			"plan again to see what Jira holds: %s", what, resp.StatusCode, raw)
+		return resp.StatusCode, taskServerError(what, resp.StatusCode, string(raw))
 	}
 	if resp.StatusCode != http.StatusSeeOther && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
 		return resp.StatusCode, fmt.Errorf("%s was refused (HTTP %d): %s", what, resp.StatusCode, raw)
@@ -90,6 +95,13 @@ func doTaskRequest(ctx context.Context, client *atlassian.Client, method, apiPat
 		return resp.StatusCode, fmt.Errorf("waiting for %s: %w", what, err)
 	}
 	return resp.StatusCode, nil
+}
+
+// taskServerError is the error for a task request that got a server error:
+// Jira may have applied it.
+func taskServerError(what string, status int, body string) error {
+	return fmt.Errorf("%s got a server error (HTTP %d) and may have applied in Jira; "+
+		"plan again to see what Jira holds: %s", what, status, body)
 }
 
 // taskIDFromLocation returns the task ID at the end of a task URL, such as
