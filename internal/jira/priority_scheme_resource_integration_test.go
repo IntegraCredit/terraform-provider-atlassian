@@ -196,7 +196,7 @@ data "atlassian_jira_priority_scheme" "test" {
 // has a priority the scheme lacks, which in_mappings moves. It then removes
 // the priority the issue has: without a mapping for it the change fails
 // before Jira changes anything, and with one Jira moves the issue. The
-// destroy removes the project from the scheme before deleting it.
+// project is then deleted for good, and the scheme with it out of the way.
 func TestIntegrationPrioritySchemeResource_projects(t *testing.T) {
 	testutil.SkipIfNoAcc(t)
 	rName := acctest.RandomWithPrefix("tf-acc-test")
@@ -209,14 +209,24 @@ func TestIntegrationPrioritySchemeResource_projects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getting account ID: %s", err)
 	}
-	issue := &priorityTestIssue{client: client}
+	issue := &priorityTestIssue{client: client, project: projectKey}
 	t.Cleanup(func() {
-		if err := issue.remove(); err != nil {
+		if err := issue.removeProject(); err != nil {
 			t.Logf("cleanup: %s", err)
 		}
 	})
 
-	base := prioritySchemeTestPriorities(t, rName) + fmt.Sprintf(`
+	priorities := prioritySchemeTestPriorities(t, rName)
+	// When a project leaves the default priority scheme, Jira asks for an
+	// "in" mapping for every priority of that scheme the new one lacks,
+	// whether issues have it or not: on the test site, other tests'
+	// priorities too. The data source lists them.
+	defaultScheme := fmt.Sprintf(`
+data "atlassian_jira_priority_scheme" "default" {
+  name = %q
+}
+`, testDefaultPrioritySchemeName(t, client))
+	base := priorities + fmt.Sprintf(`
 resource "atlassian_jira_project" "test" {
   key              = %q
   name             = %q
@@ -253,8 +263,11 @@ resource "atlassian_jira_priority_scheme" "test" {
 				},
 			},
 			{
-				Config: scheme(`atlassian_jira_priority.a.id, atlassian_jira_priority.b.id`,
-					`(atlassian_jira_priority.c.id) = atlassian_jira_priority.b.id`),
+				// Every priority of the default scheme but a and b, c among
+				// them, goes to b.
+				Config: defaultScheme + scheme(`atlassian_jira_priority.a.id, atlassian_jira_priority.b.id`,
+					`for id in setsubtract(data.atlassian_jira_priority_scheme.default.priority_ids, `+
+						`[atlassian_jira_priority.a.id, atlassian_jira_priority.b.id]) : id => atlassian_jira_priority.b.id`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(prioritySchemeAddress, "project_ids.#", "1"),
 					resource.TestCheckTypeSetElemAttrPair(prioritySchemeAddress, "project_ids.*", "atlassian_jira_project.test", "id"),
@@ -280,13 +293,46 @@ resource "atlassian_jira_priority_scheme" "test" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(prioritySchemeAddress, "priority_ids.#", "1"),
 					issue.hasPriorityOf("atlassian_jira_priority.a"),
-					// The destroy then deletes the priorities, and no issue
-					// needs them.
-					func(*terraform.State) error { return issue.remove() },
 				),
+			},
+			// Delete the project for good, with its issue, so the destroy can
+			// delete the priority the issue has, then the scheme, which no
+			// longer has the project.
+			{
+				PreConfig: func() {
+					if err := issue.removeProject(); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: priorities,
 			},
 		},
 	})
+}
+
+// testDefaultPrioritySchemeName returns the name of Jira's default priority
+// scheme, which the scheme data source finds by.
+func testDefaultPrioritySchemeName(t *testing.T, client *atlassian.Client) string {
+	t.Helper()
+	var schemes struct {
+		Values []struct {
+			Name string `json:"name"`
+			// The spec lists both isDefault and default.
+			IsDefault bool `json:"isDefault"`
+			Default   bool `json:"default"`
+		} `json:"values"`
+	}
+	if err := client.Get(context.Background(), "/rest/api/3/priorityscheme?onlyDefault=true", &schemes); err != nil {
+		t.Fatalf("finding the default priority scheme: %s", err)
+	}
+	for _, scheme := range schemes.Values {
+		if scheme.IsDefault || scheme.Default {
+			t.Logf("The default priority scheme is %q", scheme.Name)
+			return scheme.Name
+		}
+	}
+	t.Fatal("finding the default priority scheme: Jira lists none")
+	return ""
 }
 
 func testCheckPrioritySchemeDestroyed(s *terraform.State) error {

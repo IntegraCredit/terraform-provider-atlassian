@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/testutil"
@@ -20,8 +21,9 @@ import (
 
 func init() {
 	resource.AddTestSweepers("atlassian_jira_priority", &resource.Sweeper{
-		Name:         "atlassian_jira_priority",
-		Dependencies: []string{"atlassian_jira_priority_scheme"},
+		Name: "atlassian_jira_priority",
+		// Test projects go first: their issues keep the priorities in use.
+		Dependencies: []string{"atlassian_jira_priority_scheme", "atlassian_jira_project"},
 		F:            sweepPriorities,
 	})
 }
@@ -275,10 +277,12 @@ resource "atlassian_jira_priority" "test" {
 	})
 }
 
-// priorityTestIssue is an issue a test gives a priority.
+// priorityTestIssue is an issue a test gives a priority, in a project the
+// test creates.
 type priorityTestIssue struct {
-	client *atlassian.Client
-	key    string
+	client  *atlassian.Client
+	project string
+	key     string
 }
 
 // create creates an issue with the priority in the project.
@@ -324,7 +328,7 @@ func (i *priorityTestIssue) create(projectKey, priorityID string) error {
 		}
 		time.Sleep(priorityIssuePoll)
 	}
-	i.key = created.Key
+	i.project, i.key = projectKey, created.Key
 	return nil
 }
 
@@ -366,16 +370,17 @@ func (i *priorityTestIssue) hasPriorityOf(address string) resource.TestCheckFunc
 	}
 }
 
-// remove deletes the issue, so that deleting its project and priorities
-// does not depend on it.
-func (i *priorityTestIssue) remove() error {
-	if i.key == "" {
+// removeProject deletes the issue's project for good, with the issue, so
+// that deleting the priorities does not depend on them. The test user may
+// not delete issues, and a project in the trash keeps its issues.
+func (i *priorityTestIssue) removeProject() error {
+	if i.project == "" {
 		return nil
 	}
-	if _, err := i.client.DeleteWithStatus(context.Background(), "/rest/api/3/issue/"+atlassian.PathEscape(i.key)); err != nil {
-		return fmt.Errorf("deleting issue %s: %w", i.key, err)
+	if err := deleteProjectForGood(context.Background(), i.client, i.project); err != nil {
+		return err
 	}
-	i.key = ""
+	i.project, i.key = "", ""
 	return nil
 }
 
@@ -395,28 +400,29 @@ func TestIntegrationPriorityResource_deleteInUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getting account ID: %s", err)
 	}
-	issue := &priorityTestIssue{client: client}
+	issue := &priorityTestIssue{client: client, project: projectKey}
 	t.Cleanup(func() {
-		if err := issue.remove(); err != nil {
+		if err := issue.removeProject(); err != nil {
 			t.Logf("cleanup: %s", err)
 		}
 	})
 
-	// The project and the priority its issue gets when the other is deleted.
-	keep := fmt.Sprintf(`
+	project := fmt.Sprintf(`
 resource "atlassian_jira_project" "test" {
-  key              = %[1]q
-  name             = %[2]q
+  key              = %q
+  name             = %q
   project_type_key = "software"
-  lead_account_id  = %[3]q
+  lead_account_id  = %q
 }
-
+`, projectKey, rName, leadAccountID)
+	// The priority the issue gets when the other is deleted.
+	keep := fmt.Sprintf(`
 resource "atlassian_jira_priority" "keep" {
-  name         = "%[2]s-keep"
+  name         = "%s-keep"
   status_color = "#4a6785"
-  avatar_id    = %[4]s
+  avatar_id    = %s
 }
-`, projectKey, rName, leadAccountID, avatarID)
+`, rName, avatarID)
 	const keepAddress = "atlassian_jira_priority.keep"
 	var deletedID string
 
@@ -425,7 +431,7 @@ resource "atlassian_jira_priority" "keep" {
 		CheckDestroy:             testCheckPriorityDestroyed,
 		Steps: []resource.TestStep{
 			{
-				Config: keep + fmt.Sprintf(`
+				Config: project + keep + fmt.Sprintf(`
 resource "atlassian_jira_priority" "test" {
   name            = %q
   status_color    = "#ff991f"
@@ -442,13 +448,25 @@ resource "atlassian_jira_priority" "test" {
 				},
 			},
 			{
-				Config: keep,
+				Config: project + keep,
 				Check: func(s *terraform.State) error {
 					if err := issue.hasPriorityOf(keepAddress)(s); err != nil {
 						return fmt.Errorf("after deleting priority %s: %w", deletedID, err)
 					}
-					return issue.remove()
+					return nil
 				},
+			},
+			// Delete the project for good, with its issue, so the destroy can
+			// delete the priority the issue has. The refresh finds the project
+			// gone, and the rest has nothing to change.
+			{
+				PreConfig: func() {
+					if err := issue.removeProject(); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config:           keep,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
 		},
 	})
