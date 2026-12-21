@@ -34,6 +34,11 @@ func createProject(ctx context.Context, client *atlassian.Client, body jiraProje
 	for attempt := 1; ; attempt++ {
 		var result jiraProjectAPIResponse
 		status, err := client.PostWithStatus(ctx, "/rest/api/3/project", body, &result)
+		// PostWithStatus answers a 404 with no error, but a create has nothing
+		// to be absent.
+		if status == http.StatusNotFound {
+			return result, fmt.Errorf("POST /rest/api/3/project: unexpected status %d", status)
+		}
 		if err == nil {
 			return result, nil
 		}

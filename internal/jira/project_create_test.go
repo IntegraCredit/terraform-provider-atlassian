@@ -19,6 +19,8 @@ type fakeProjectCreateJira struct {
 	// before it creates the project.
 	failedCreates int
 	createFailure string
+	// createStatus is the status of those answers, 500 when unset.
+	createStatus int
 	// exists makes the lookup find a project after a failed create.
 	exists        bool
 	creates, gets int
@@ -33,7 +35,11 @@ func (f *fakeProjectCreateJira) serve(w http.ResponseWriter, r *http.Request) {
 		f.creates++
 		if f.failedCreates > 0 {
 			f.failedCreates--
-			w.WriteHeader(http.StatusInternalServerError)
+			status := f.createStatus
+			if status == 0 {
+				status = http.StatusInternalServerError
+			}
+			w.WriteHeader(status)
 			_, _ = w.Write([]byte(f.createFailure))
 			return
 		}
@@ -65,6 +71,7 @@ func TestCreateProject(t *testing.T) {
 		name          string
 		failedCreates int
 		createFailure string
+		createStatus  int
 		exists        bool
 		wantCreates   int
 		wantGets      int
@@ -78,10 +85,13 @@ func TestCreateProject(t *testing.T) {
 			wantCreates: 1, wantGets: 1, wantErr: "Jira now has a project with key ABC (ID 10002)"},
 		{name: "another server error", failedCreates: 1, createFailure: `{"message":"Something else"}`,
 			wantCreates: 1, wantErr: "unexpected status 500"},
+		{name: "not found", failedCreates: 1, createStatus: http.StatusNotFound,
+			createFailure: `{"errorMessages":["Not found"]}`, wantCreates: 1, wantErr: "unexpected status 404"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := &fakeProjectCreateJira{t: t, failedCreates: tc.failedCreates, createFailure: tc.createFailure, exists: tc.exists}
+			fake := &fakeProjectCreateJira{t: t, failedCreates: tc.failedCreates, createFailure: tc.createFailure,
+				createStatus: tc.createStatus, exists: tc.exists}
 			server := httptest.NewServer(http.HandlerFunc(fake.serve))
 			defer server.Close()
 
