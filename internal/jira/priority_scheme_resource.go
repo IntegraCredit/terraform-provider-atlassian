@@ -113,9 +113,13 @@ func (r *prioritySchemeResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"in_mappings": schema.MapAttribute{
 				Description: "Where issues go when a change takes their priority away: a map from the ID of a " +
-					"priority the scheme removes, or that the issues of an added project have and the scheme " +
-					"lacks, to the ID of a priority in `priority_ids`. Jira only needs an entry for a priority " +
-					"that issues have, and the provider sends only the entries Jira asks for, with a warning " +
+					"priority the scheme removes, or that an added project's current scheme has and this scheme " +
+					"lacks, to the ID of a priority in `priority_ids`. For a removed priority, Jira asks for an " +
+					"entry only when issues have it. For an added project, Jira asks for one for every priority " +
+					"of the project's current scheme that this scheme lacks, whether issues have it or not: for " +
+					"a project on the default priority scheme, a `for` expression over that scheme's " +
+					"`priority_ids` from the `atlassian_jira_priority_scheme` data source gives them, as in the " +
+					"example. The provider sends only the entries Jira asks for, with a warning " +
 					"about the others. Jira does not keep them, so they are not read back or imported, and " +
 					"changing only them changes nothing in Jira. Remove them once the change is applied: entries " +
 					"left in the configuration apply to any later change that needs a mapping for the same " +

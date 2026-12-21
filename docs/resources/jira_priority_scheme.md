@@ -24,29 +24,38 @@ data "atlassian_jira_priority" "low" {
   name = "Low"
 }
 
-data "atlassian_jira_priority" "lowest" {
-  name = "Lowest"
+# The site's default priority scheme, which the support project uses now.
+# Jira adds every new priority to it.
+data "atlassian_jira_priority_scheme" "default" {
+  name = "Default Priority Scheme"
 }
 
 data "atlassian_jira_project" "support" {
   key = "SUP"
 }
 
-resource "atlassian_jira_priority_scheme" "support" {
-  name                = "Support priorities"
-  description         = "Priorities of the support projects."
-  default_priority_id = data.atlassian_jira_priority.medium.id
-  priority_ids = [
+locals {
+  support_priority_ids = [
     data.atlassian_jira_priority.high.id,
     data.atlassian_jira_priority.medium.id,
     data.atlassian_jira_priority.low.id,
   ]
-  project_ids = [data.atlassian_jira_project.support.id]
+}
 
-  # The support project's issues with priority Lowest, which this scheme
-  # lacks, get priority Low. Remove the entry once it is applied.
+resource "atlassian_jira_priority_scheme" "support" {
+  name                = "Support priorities"
+  description         = "Priorities of the support projects."
+  default_priority_id = data.atlassian_jira_priority.medium.id
+  priority_ids        = local.support_priority_ids
+  project_ids         = [data.atlassian_jira_project.support.id]
+
+  # Moving the support project off the default scheme needs a mapping for
+  # every priority of that scheme this one lacks, whether issues have it or
+  # not. The support project's issues with any of them get priority Low.
+  # Remove the entries once the move is applied.
   in_mappings = {
-    (data.atlassian_jira_priority.lowest.id) = data.atlassian_jira_priority.low.id
+    for id in setsubtract(data.atlassian_jira_priority_scheme.default.priority_ids, local.support_priority_ids) :
+    id => data.atlassian_jira_priority.low.id
   }
 }
 ```
@@ -63,7 +72,7 @@ resource "atlassian_jira_priority_scheme" "support" {
 ### Optional
 
 - `description` (String) The description of the priority scheme.
-- `in_mappings` (Map of String) Where issues go when a change takes their priority away: a map from the ID of a priority the scheme removes, or that the issues of an added project have and the scheme lacks, to the ID of a priority in `priority_ids`. Jira only needs an entry for a priority that issues have, and the provider sends only the entries Jira asks for, with a warning about the others. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. Remove them once the change is applied: entries left in the configuration apply to any later change that needs a mapping for the same priority, which then does not stop to ask for one.
+- `in_mappings` (Map of String) Where issues go when a change takes their priority away: a map from the ID of a priority the scheme removes, or that an added project's current scheme has and this scheme lacks, to the ID of a priority in `priority_ids`. For a removed priority, Jira asks for an entry only when issues have it. For an added project, Jira asks for one for every priority of the project's current scheme that this scheme lacks, whether issues have it or not: for a project on the default priority scheme, a `for` expression over that scheme's `priority_ids` from the `atlassian_jira_priority_scheme` data source gives them, as in the example. The provider sends only the entries Jira asks for, with a warning about the others. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. Remove them once the change is applied: entries left in the configuration apply to any later change that needs a mapping for the same priority, which then does not stop to ask for one.
 - `out_mappings` (Map of String) Where the issues of projects that leave the scheme go: a map from the ID of a priority in the scheme that the default priority scheme lacks to the ID of a priority in the default priority scheme. The provider sends the entries for priorities the default priority scheme lacks when a change, or the delete, removes projects, with a warning about the others. Like `in_mappings`, they are not read back or imported.
 - `project_ids` (Set of String) The IDs of the projects that use the scheme. A project can use one priority scheme; adding it here moves it from its current one. When unset, the scheme has no projects.
 
