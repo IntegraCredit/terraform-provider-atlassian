@@ -42,6 +42,22 @@ type automationRuleResponse struct {
 	Rule map[string]any `json:"rule"`
 }
 
+// UnmarshalJSON decodes the rule with its numbers as json.Number, so that
+// sending the rule back or comparing it keeps every digit.
+func (r *automationRuleResponse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Rule json.RawMessage `json:"rule"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	r.Rule = nil
+	if len(raw.Rule) == 0 {
+		return nil
+	}
+	return unmarshalJSONNumbers(raw.Rule, &r.Rule)
+}
+
 // automationRuleUUIDResponse is the response of a rule create or update.
 type automationRuleUUIDResponse struct {
 	RuleUUID string `json:"ruleUuid"`
@@ -119,10 +135,11 @@ func parseAutomationRuleScope(aris []string, cloudID string) (automationRuleScop
 	return scope, nil
 }
 
-// decodeAutomationRule decodes a rule's JSON as configured: one JSON object.
+// decodeAutomationRule decodes a rule's JSON as configured: one JSON object,
+// with its numbers as json.Number.
 func decodeAutomationRule(s string) (map[string]any, error) {
 	var rule map[string]any
-	if err := json.Unmarshal([]byte(s), &rule); err != nil {
+	if err := unmarshalJSONNumbers([]byte(s), &rule); err != nil {
 		return nil, fmt.Errorf("rule must be a JSON object: %w", err)
 	}
 	if rule == nil {

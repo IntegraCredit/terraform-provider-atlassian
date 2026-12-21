@@ -1,9 +1,12 @@
 package jira
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strconv"
 
@@ -113,13 +116,45 @@ func (v automationRuleJSON) StringSemanticEquals(_ context.Context, prior basety
 	return automationRuleDifference(want, got) == "", diags
 }
 
-// decodeJSON decodes one JSON value.
+// decodeJSON decodes one JSON value, with its numbers as json.Number.
 func decodeJSON(s string) (any, error) {
 	var v any
-	if err := json.Unmarshal([]byte(s), &v); err != nil {
+	if err := unmarshalJSONNumbers([]byte(s), &v); err != nil {
 		return nil, err
 	}
 	return v, nil
+}
+
+// unmarshalJSONNumbers decodes one JSON value into v as json.Unmarshal does,
+// but keeps numbers as json.Number rather than float64, so a rule's integer
+// above 2^53 keeps every digit when it is sent back or compared.
+func unmarshalJSONNumbers(data []byte, v any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("invalid character after top-level value")
+	}
+	return nil
+}
+
+// sameJSONNumber reports whether two JSON numbers are equal: exactly when
+// both are integers that fit in 64 bits, so 9007199254740993 differs from
+// 9007199254740992, and otherwise as float64 values, so 5 equals 5.0.
+func sameJSONNumber(a, b json.Number) bool {
+	if a == b {
+		return true
+	}
+	x, errX := a.Int64()
+	y, errY := b.Int64()
+	if errX == nil && errY == nil {
+		return x == y
+	}
+	f, errF := a.Float64()
+	g, errG := b.Float64()
+	return errF == nil && errG == nil && f == g
 }
 
 // jsonDifference returns "" when got holds everything in want, or else the
@@ -157,6 +192,13 @@ func jsonDifference(want, got any, path string) string {
 			if diff := jsonDifference(w[i], g[i], path+"["+strconv.Itoa(i)+"]"); diff != "" {
 				return diff
 			}
+		}
+		return ""
+
+	case json.Number:
+		g, ok := got.(json.Number)
+		if !ok || !sameJSONNumber(w, g) {
+			return pathOrRoot(path)
 		}
 		return ""
 

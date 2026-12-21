@@ -31,6 +31,11 @@ func TestJSONDifference(t *testing.T) {
 		{name: "type", want: `{"v":"1"}`, got: `{"v":1}`, diff: "v"},
 		{name: "object for string", want: `{"v":{"a":1}}`, got: `{"v":"x"}`, diff: "v"},
 		{name: "root", want: `{"a":1}`, got: `[]`, diff: "(root)"},
+		{name: "integer above 2^53", want: `{"v":9007199254740993}`, got: `{"v":9007199254740992}`, diff: "v"},
+		{name: "same integer above 2^53", want: `{"v":9007199254740993}`, got: `{"v":9007199254740993}`},
+		{name: "integer as decimal", want: `{"v":5}`, got: `{"v":5.0}`},
+		{name: "exponent", want: `{"v":100}`, got: `{"v":1e2}`},
+		{name: "fraction", want: `{"v":0.5}`, got: `{"v":0.25}`, diff: "v"},
 	}
 
 	for _, tc := range cases {
@@ -127,6 +132,40 @@ func TestFillSchemaVersions(t *testing.T) {
 
 // Jira stores its current schemaVersion whatever is sent, so a configured
 // one never counts as a difference.
+// TestAutomationRuleNumbers keeps a rule's integers above 2^53 exact, from
+// the configuration to the request and from Jira's answer to the state.
+func TestAutomationRuleNumbers(t *testing.T) {
+	const big = `{"components":[{"value":{"id":9007199254740993}}]}`
+
+	rule, err := decodeAutomationRule(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := json.Marshal(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sent) != big {
+		t.Errorf("request body = %s, want %s", sent, big)
+	}
+
+	var resp automationRuleResponse
+	if err := json.Unmarshal([]byte(`{"rule":`+big+`}`), &resp); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := normalizeAutomationRule(resp.Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown != big {
+		t.Errorf("normalized rule = %s, want %s", shown, big)
+	}
+
+	if _, err := decodeAutomationRule(`{"a":1} {"b":2}`); err == nil {
+		t.Error("decodeAutomationRule accepted two JSON values")
+	}
+}
+
 func TestAutomationRuleDifferenceIgnoresSchemaVersion(t *testing.T) {
 	want, _ := decodeJSON(`{"trigger":{"type":"t","schemaVersion":1},"components":[{"type":"a","schemaVersion":1}]}`)
 	got, _ := decodeJSON(`{"trigger":{"type":"t","schemaVersion":3},"components":[{"type":"a","schemaVersion":2}]}`)
