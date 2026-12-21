@@ -211,6 +211,12 @@ func (r *resolutionResource) Delete(ctx context.Context, req resource.DeleteRequ
 	id := state.ID.ValueString()
 	replacement, err := r.replacementFor(ctx, id, state.ReplaceWithID)
 	if err != nil {
+		// With no replacement there is no delete to send, but a resolution
+		// that is already gone needs none.
+		var gone resolutionAPIResponse
+		if status, getErr := r.client.GetWithStatus(ctx, resolutionPath(id), &gone); getErr == nil && status == http.StatusNotFound {
+			return
+		}
 		resp.Diagnostics.AddAttributeError(path.Root("replace_with_id"), "Error deleting resolution", err.Error())
 		return
 	}

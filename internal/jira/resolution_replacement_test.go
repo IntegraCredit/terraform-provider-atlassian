@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 // TestResolutionReplacementFor uses the configured replacement, or else
@@ -57,6 +60,56 @@ func TestResolutionReplacementFor(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("replacement = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolutionResourceDelete_NoReplacement deletes nothing and succeeds when
+// Jira has no resolution to give the issues and the resolution is already
+// gone, and fails when it is still there.
+func TestResolutionResourceDelete_NoReplacement(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		name := "already gone"
+		if exists {
+			name = "still there"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/resolution/search":
+					_, _ = w.Write([]byte(`{"isLast":true,"values":[]}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/resolution/10100" && exists:
+					_, _ = w.Write([]byte(`{"id":"10100","name":"Duplicate"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/resolution/10100":
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			r := &resolutionResource{client: newTestClient(t, server)}
+			var schemaResp resource.SchemaResponse
+			r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+			state := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
+			if diags := state.Set(ctx, &resolutionResourceModel{
+				ID: types.StringValue("10100"), Name: types.StringValue("Duplicate"),
+				Description: types.StringValue(""), ReplaceWithID: types.StringNull(),
+			}); diags.HasError() {
+				t.Fatalf("setting state: %v", diags)
+			}
+
+			resp := resource.DeleteResponse{State: state}
+			r.Delete(ctx, resource.DeleteRequest{State: state}, &resp)
+			errs := resp.Diagnostics.Errors()
+			switch {
+			case !exists && len(errs) != 0:
+				t.Errorf("errors = %v, want none", errs)
+			case exists && (len(errs) != 1 || !strings.Contains(errs[0].Detail(), "Jira has no default resolution")):
+				t.Errorf("errors = %v, want one saying Jira has no default resolution", errs)
 			}
 		})
 	}
