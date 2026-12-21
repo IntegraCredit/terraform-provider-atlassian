@@ -195,3 +195,25 @@ func TestAccUserDataSource_searchLimit(t *testing.T) {
 		},
 	})
 }
+
+// A single exact display-name match is not unique when the search stopped at
+// Jira's limit: another user past it may have the same name.
+func TestAccUserDataSource_searchLimitOneMatch(t *testing.T) {
+	users := []jira.FakeUser{{AccountID: "acc-alex", DisplayName: "Alex"}}
+	for i := 1; i <= 1005; i++ {
+		users = append(users, jira.FakeUser{AccountID: fmt.Sprintf("acc-alex-%04d", i), DisplayName: fmt.Sprintf("Alex %04d", i)})
+	}
+	users = append(users, jira.FakeUser{AccountID: "acc-alex-2", DisplayName: "Alex"})
+	f := jira.NewFakeJiraUsers(t, users...)
+	setFakeSite(t, f.URL())
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      `data "atlassian_jira_user" "test" { display_name = "Alex" }`,
+				ExpectError: regexp.MustCompile(`(?s)Only acc-alex \(Alex\) has the display name "Alex".*another user may have`),
+			},
+		},
+	})
+}

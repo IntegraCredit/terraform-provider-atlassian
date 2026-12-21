@@ -81,6 +81,8 @@ func (d *userDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			},
 			"display_name": schema.StringAttribute{
 				Description: "The display name of the user to find. Exactly one of `email` and `display_name` must be set. " +
+					"Jira's user search stops at 1000 users; when a search by display name reaches that limit, the lookup " +
+					"fails, since a user past it may have the same name. " +
 					"When the lookup is by email, the user's display name.",
 				Optional: true,
 				Computed: true,
@@ -169,6 +171,12 @@ func (d *userDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	}
 
 	switch {
+	case len(matches) == 1 && !byEmail && !complete:
+		// Email addresses are unique on a site, display names are not.
+		resp.Diagnostics.AddError("User not unique", fmt.Sprintf(
+			"Only %s has the display name %q among the users Jira's search returned, but the search stops at %d users "+
+				"and reached that limit, so another user may have the name too. Use the account ID of the one you "+
+				"mean instead of this lookup.", describeUsers(matches), query, userSearchLimit))
 	case len(matches) == 1:
 		user := matches[0]
 		config.AccountID = types.StringValue(user.AccountID)

@@ -42,7 +42,7 @@ resource "atlassian_jira_project_role_actor" "reviewer" {
 
 ### Optional
 
-- `display_name` (String) The display name of the user to find. Exactly one of `email` and `display_name` must be set. When the lookup is by email, the user's display name.
+- `display_name` (String) The display name of the user to find. Exactly one of `email` and `display_name` must be set. Jira's user search stops at 1000 users; when a search by display name reaches that limit, the lookup fails, since a user past it may have the same name. When the lookup is by email, the user's display name.
 - `email` (String) The email address of the user to find. Exactly one of `email` and `display_name` must be set. When the lookup is by display name, the user's email address, or null when Jira hides it.
 
 ### Read-Only
