@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -38,19 +39,28 @@ func sweepProjects(_ string) error {
 		return fmt.Errorf("listing projects for sweep: %w", err)
 	}
 
+	type sweptProject struct {
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	var projects []sweptProject
 	for _, raw := range allValues {
-		var project struct {
-			ID   string `json:"id"`
-			Key  string `json:"key"`
-			Name string `json:"name"`
-		}
+		var project sweptProject
 		if err := json.Unmarshal(raw, &project); err != nil {
 			continue
 		}
-		if !strings.HasPrefix(project.Name, "tf-acc-test-") && !strings.HasPrefix(project.Key, "TFACC") {
-			continue
+		if strings.HasPrefix(project.Name, "tf-acc-test-") || strings.HasPrefix(project.Key, "TFACC") {
+			projects = append(projects, project)
 		}
+	}
 
+	deadline := time.Now().Add(projectSweepBudget)
+	for i, project := range projects {
+		if time.Now().After(deadline) {
+			fmt.Printf("[INFO] Stopped deleting test projects after %s, so the sweepers after this one get "+
+				"their turn; the next sweep deletes the %d left\n", projectSweepBudget, len(projects)-i)
+			break
+		}
 		if err := deleteProjectForGood(ctx, client, project.Key); err != nil {
 			fmt.Printf("[WARN] Failed to delete project %q (%s): %s\n", project.Name, project.Key, err)
 		}
@@ -58,6 +68,12 @@ func sweepProjects(_ string) error {
 
 	return nil
 }
+
+// projectSweepBudget is how long sweepProjects starts new deletes. A project
+// delete can take seconds, and a long trash would otherwise use up the sweep's
+// time before the sweepers that run after this one, such as the priority
+// sweeper.
+const projectSweepBudget = 5 * time.Minute
 
 // deleteProjectForGood deletes a test project and its issues, skipping the
 // trash. The provider's delete puts a project in the trash, where it keeps its

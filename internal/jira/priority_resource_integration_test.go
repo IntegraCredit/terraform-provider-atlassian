@@ -332,8 +332,10 @@ func (i *priorityTestIssue) create(projectKey, priorityID string) error {
 	return nil
 }
 
+// priorityIssueTimeout is how long create keeps trying an issue with a new
+// priority. Jira has taken more than a minute to accept one.
 const (
-	priorityIssueTimeout = time.Minute
+	priorityIssueTimeout = 3 * time.Minute
 	priorityIssuePoll    = 2 * time.Second
 )
 
