@@ -122,9 +122,12 @@ resource "atlassian_jira_issue_link_type" "test" {
 					if err != nil {
 						return err
 					}
-					_, err = client.DeleteWithStatus(context.Background(),
-						"/rest/api/3/issueLinkType/"+atlassian.PathEscape(s.RootModule().Resources[issueLinkTypeAddress].Primary.ID))
-					return err
+					id := s.RootModule().Resources[issueLinkTypeAddress].Primary.ID
+					if _, err := client.DeleteWithStatus(context.Background(), "/rest/api/3/issueLinkType/"+atlassian.PathEscape(id)); err != nil {
+						return err
+					}
+					// Otherwise the refresh can still find the link type.
+					return testWaitIssueLinkTypeGone(client, id)
 				},
 				ExpectNonEmptyPlan: true,
 			},
@@ -133,8 +136,7 @@ resource "atlassian_jira_issue_link_type" "test" {
 }
 
 // testCheckIssueLinkTypeDestroyed checks that Jira no longer has the link
-// types. A deleted link type can still be returned by GET for a moment, so it
-// waits for the 404.
+// types.
 func testCheckIssueLinkTypeDestroyed(s *terraform.State) error {
 	client, err := testutil.SweepClient()
 	if err != nil {
@@ -144,21 +146,8 @@ func testCheckIssueLinkTypeDestroyed(s *terraform.State) error {
 		if rs.Type != "atlassian_jira_issue_link_type" {
 			continue
 		}
-		deadline := time.Now().Add(issueLinkTypeDisappearTimeout)
-		for {
-			var result interface{}
-			statusCode, err := client.GetWithStatus(context.Background(), "/rest/api/3/issueLinkType/"+atlassian.PathEscape(rs.Primary.ID), &result)
-			if err != nil {
-				return fmt.Errorf("error checking issue link type %s destruction: %w", rs.Primary.ID, err)
-			}
-			if statusCode == http.StatusNotFound {
-				break
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("issue link type %s still exists %s after the destroy (status %d)",
-					rs.Primary.ID, issueLinkTypeDisappearTimeout, statusCode)
-			}
-			time.Sleep(issueLinkTypeDisappearPoll)
+		if err := testWaitIssueLinkTypeGone(client, rs.Primary.ID); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -167,4 +156,34 @@ func testCheckIssueLinkTypeDestroyed(s *terraform.State) error {
 const (
 	issueLinkTypeDisappearTimeout = time.Minute
 	issueLinkTypeDisappearPoll    = 2 * time.Second
+	// issueLinkTypeGoneReads is how many 404s in a row the wait needs.
+	issueLinkTypeGoneReads = 3
 )
+
+// testWaitIssueLinkTypeGone waits until Jira answers 404 for the link type
+// issueLinkTypeGoneReads times in a row: right after a delete, Jira can still
+// return the link type.
+func testWaitIssueLinkTypeGone(client *atlassian.Client, id string) error {
+	deadline := time.Now().Add(issueLinkTypeDisappearTimeout)
+	gone := 0
+	for {
+		var result interface{}
+		statusCode, err := client.GetWithStatus(context.Background(), "/rest/api/3/issueLinkType/"+atlassian.PathEscape(id), &result)
+		if err != nil {
+			return fmt.Errorf("reading issue link type %s: %w", id, err)
+		}
+		if statusCode == http.StatusNotFound {
+			gone++
+		} else {
+			gone = 0
+		}
+		if gone == issueLinkTypeGoneReads {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("after %s, Jira had not answered 404 for issue link type %s %d times in a row (last status %d)",
+				issueLinkTypeDisappearTimeout, id, issueLinkTypeGoneReads, statusCode)
+		}
+		time.Sleep(issueLinkTypeDisappearPoll)
+	}
+}
