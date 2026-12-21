@@ -31,6 +31,8 @@ type priorityMock struct {
 	searches []string
 	// inDefault is whether the default priority scheme holds 10100.
 	inDefault bool
+	// missingReads is how many reads of 10100 after a create answer 404.
+	missingReads int
 	// schemeUpdates are the bodies of the default scheme's updates.
 	schemeUpdates []string
 }
@@ -75,6 +77,11 @@ func (m *priorityMock) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"10100"}`))
 
 	case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/priority/10100":
+		if m.missingReads > 0 {
+			m.missingReads--
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if !m.exists {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -371,6 +378,47 @@ resource "atlassian_jira_priority" "test" {
 					return nil
 				},
 				ExpectNonEmptyPlan: true,
+			},
+		},
+	})
+}
+
+// TestAccPriorityResource_readBackFailure keeps a created priority that Jira
+// does not find right after the create in state, tainted, so the next apply
+// replaces it instead of creating a second priority with its name.
+func TestAccPriorityResource_readBackFailure(t *testing.T) {
+	m := newPriorityMock(t)
+	m.missingReads = 1
+	config := `
+resource "atlassian_jira_priority" "test" {
+  name         = "Urgent"
+  status_color = "#d04437"
+  avatar_id    = 10501
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testutil.ProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`Priority 10100 was created and is tainted`),
+			},
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("atlassian_jira_priority.test", "id", "10100"),
+					resource.TestCheckResourceAttrSet("atlassian_jira_priority.test", "icon_url"),
+					func(*terraform.State) error {
+						m.mu.Lock()
+						defer m.mu.Unlock()
+						if m.deletes != 1 || len(m.bodies) != 2 {
+							return fmt.Errorf("%d deletes and %d creates, want the tainted priority replaced: 1 and 2",
+								m.deletes, len(m.bodies))
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})

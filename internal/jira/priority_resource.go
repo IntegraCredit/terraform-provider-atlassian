@@ -203,15 +203,26 @@ func (r *priorityResource) Create(ctx context.Context, req resource.CreateReques
 	}
 	plan.ID = types.StringValue(created.ID)
 
+	// Keep the new priority in state before reading it back. If the read-back
+	// fails, Terraform then holds a tainted priority it can replace, instead of
+	// losing one whose name the next create would collide with.
+	saved := plan
+	saved.IconURL = types.StringNull()
+	resp.Diagnostics.Append(resp.State.Set(ctx, &saved)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	readFailed := fmt.Sprintf("Priority %s was created and is tainted, so the next apply replaces it. ", created.ID)
+
 	// Jira answers the create with the ID alone; read the icon URL it gave.
 	result, err := r.readPriority(ctx, created.ID)
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading the created priority", err.Error())
+		resp.Diagnostics.AddError("Error reading the created priority", readFailed+err.Error())
 		return
 	}
 	if result == nil {
 		resp.Diagnostics.AddError("Error reading the created priority",
-			fmt.Sprintf("Jira created priority %s but does not find it.", created.ID))
+			readFailed+"Jira does not find it yet.")
 		return
 	}
 	plan.IconURL = types.StringValue(result.IconURL)
