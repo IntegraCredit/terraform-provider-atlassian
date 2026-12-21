@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakePriorityJira is a fake of what deletePriority uses: priority 10100,
@@ -28,6 +29,9 @@ type fakePriorityJira struct {
 	defaultPriorities []string
 	// needsMapping makes Jira ask for an "in" mapping for 10100.
 	needsMapping bool
+	// inUseDeletes is how many deletes of 10100 Jira refuses as still in use
+	// before it accepts one.
+	inUseDeletes int
 	// writes are the requests that are not GETs, as "METHOD path body".
 	writes []string
 }
@@ -95,6 +99,12 @@ func (f *fakePriorityJira) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"task":{"id":"30"}}`))
 
 	case r.Method == http.MethodDelete && r.URL.Path == "/rest/api/3/priority/10100":
+		if f.inUseDeletes > 0 {
+			f.inUseDeletes--
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"errorMessages":["Priority is still in use."],"errors":{}}`))
+			return
+		}
 		w.Header().Set("Location", "/rest/api/3/task/31")
 		w.WriteHeader(http.StatusSeeOther)
 
@@ -109,8 +119,13 @@ func (f *fakePriorityJira) serve(w http.ResponseWriter, r *http.Request) {
 
 // TestDeletePriority takes the priority out of the default priority scheme
 // before deleting it, with an "in" mapping only when Jira asks for one, and
-// changes nothing when it cannot delete the priority.
+// changes nothing when it cannot delete the priority. After moving the
+// issues, it sends the delete again while Jira says the priority is in use.
 func TestDeletePriority(t *testing.T) {
+	timeout, poll := priorityInUseTimeout, priorityInUsePoll
+	priorityInUseTimeout, priorityInUsePoll = 200*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { priorityInUseTimeout, priorityInUsePoll = timeout, poll })
+
 	const (
 		mappings    = `POST /rest/api/3/priorityscheme/mappings {"schemeId":1,"startAt":0,"maxResults":50,"priorities":{"add":[],"remove":[10100]},"projects":{"add":[]}}`
 		deleteWrite = `DELETE /rest/api/3/priority/10100`
@@ -121,9 +136,12 @@ func TestDeletePriority(t *testing.T) {
 		schemes      []string
 		defaultID    string
 		needsMapping bool
+		inUseDeletes int
 		replaceWith  string
 		wantWrites   []string
-		wantErr      string
+		// moreDeletes allows any number of deletes after wantWrites.
+		moreDeletes bool
+		wantErr     string
 	}{
 		{name: "not in Jira", missing: true},
 		{name: "in no scheme", wantWrites: []string{deleteWrite}},
@@ -139,6 +157,19 @@ func TestDeletePriority(t *testing.T) {
 			wantWrites: []string{mappings,
 				`PUT /rest/api/3/priorityscheme/1 {"priorities":{"remove":{"ids":[10100]}}}`,
 				deleteWrite}},
+		{name: "in use for a while after the move", schemes: []string{"1 Default priority scheme"}, needsMapping: true,
+			inUseDeletes: 2,
+			wantWrites: []string{mappings,
+				`PUT /rest/api/3/priorityscheme/1 {"priorities":{"remove":{"ids":[10100]}},"mappings":{"in":{"10100":3}}}`,
+				deleteWrite, deleteWrite, deleteWrite}},
+		{name: "still in use after the wait", schemes: []string{"1 Default priority scheme"}, needsMapping: true,
+			inUseDeletes: 1 << 20,
+			wantWrites: []string{mappings,
+				`PUT /rest/api/3/priorityscheme/1 {"priorities":{"remove":{"ids":[10100]}},"mappings":{"in":{"10100":3}}}`,
+				deleteWrite, deleteWrite},
+			moreDeletes: true, wantErr: "was still in use 200ms after its issues moved"},
+		{name: "in use without a move", inUseDeletes: 1, wantWrites: []string{deleteWrite},
+			wantErr: "Priority is still in use."},
 		{name: "another scheme holds it", schemes: []string{"1 Default priority scheme", "7 Team"},
 			wantErr: "remove it from them first: 7 (Team)"},
 		{name: "default priority of the default scheme", schemes: []string{"1 Default priority scheme"}, defaultID: "10100",
@@ -153,6 +184,7 @@ func TestDeletePriority(t *testing.T) {
 			fake := &fakePriorityJira{
 				t: t, exists: !tc.missing, schemes: tc.schemes, defaultPriority: "3",
 				defaultPriorities: []string{"1", "2", "3", "10100"}, needsMapping: tc.needsMapping,
+				inUseDeletes: tc.inUseDeletes,
 			}
 			if tc.defaultID != "" {
 				fake.defaultPriority = tc.defaultID
@@ -169,7 +201,11 @@ func TestDeletePriority(t *testing.T) {
 			}
 			fake.mu.Lock()
 			defer fake.mu.Unlock()
-			if !slices.Equal(fake.writes, tc.wantWrites) {
+			writes := fake.writes
+			for tc.moreDeletes && len(writes) > len(tc.wantWrites) && writes[len(writes)-1] == deleteWrite {
+				writes = writes[:len(writes)-1]
+			}
+			if !slices.Equal(writes, tc.wantWrites) {
 				t.Errorf("writes:\n  %s\nwant:\n  %s", strings.Join(fake.writes, "\n  "), strings.Join(tc.wantWrites, "\n  "))
 			}
 		})

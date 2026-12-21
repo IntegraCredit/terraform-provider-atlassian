@@ -3,9 +3,11 @@ package jira
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 )
@@ -69,14 +71,50 @@ func deletePriority(ctx context.Context, client *atlassian.Client, id, replaceWi
 		return fmt.Errorf("priority %s is still in these priority schemes, and Jira deletes only a priority that "+
 			"no scheme but the default one holds; remove it from them first: %s", id, strings.Join(others, ", "))
 	}
-	if inDefault {
-		if err := removeFromDefaultPriorityScheme(ctx, client, defaultScheme, id, replaceWithID); err != nil {
+	if !inDefault {
+		_, err = deleteWithTask(ctx, client, priorityPath(id), "the delete")
+		return err
+	}
+	if err := removeFromDefaultPriorityScheme(ctx, client, defaultScheme, id, replaceWithID); err != nil {
+		return err
+	}
+	return deleteMovedPriority(ctx, client, id)
+}
+
+// priorityInUseMessage is part of Jira's 409 for the delete of a priority
+// that issues have: "Priority is still in use."
+const priorityInUseMessage = "is still in use"
+
+// priorityInUseTimeout is how long deleteMovedPriority keeps sending the
+// delete that Jira refuses as still in use, and priorityInUsePoll how long it
+// waits between tries. Tests shorten them.
+var (
+	priorityInUseTimeout = time.Minute
+	priorityInUsePoll    = 5 * time.Second
+)
+
+// deleteMovedPriority deletes a priority right after the default scheme's
+// task moved its issues to another priority. Jira can refuse the delete as
+// still in use for a while after that task ends, so it sends the delete again
+// until priorityInUseTimeout has passed. Jira applies nothing when it refuses.
+func deleteMovedPriority(ctx context.Context, client *atlassian.Client, id string) error {
+	deadline := time.Now().Add(priorityInUseTimeout)
+	for {
+		status, err := deleteWithTask(ctx, client, priorityPath(id), "the delete")
+		if err == nil || status != http.StatusConflict || !strings.Contains(err.Error(), priorityInUseMessage) {
 			return err
 		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("priority %s was still in use %s after its issues moved to another priority; "+
+				"issues of projects in Jira's trash keep their priority, so delete those projects for good "+
+				"before this one: %w", id, priorityInUseTimeout, err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for Jira to see that priority %s is no longer in use: %w", id, ctx.Err())
+		case <-time.After(priorityInUsePoll):
+		}
 	}
-
-	_, err = deleteWithTask(ctx, client, priorityPath(id), "the delete")
-	return err
 }
 
 // removeFromDefaultPriorityScheme takes the priority out of the default
