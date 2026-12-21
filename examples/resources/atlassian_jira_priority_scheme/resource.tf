@@ -13,7 +13,7 @@ data "atlassian_jira_priority" "low" {
 # The site's default priority scheme, which the support project uses now.
 # Jira adds every new priority to it.
 data "atlassian_jira_priority_scheme" "default" {
-  name = "Default Priority Scheme"
+  name = "Default priority scheme"
 }
 
 data "atlassian_jira_project" "support" {
