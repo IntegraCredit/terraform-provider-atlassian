@@ -289,6 +289,7 @@ type priorityTestIssue struct {
 func (i *priorityTestIssue) create(projectKey, priorityID string) error {
 	ctx := context.Background()
 	var project struct {
+		ID         string `json:"id"`
 		IssueTypes []struct {
 			ID      string `json:"id"`
 			Name    string `json:"name"`
@@ -323,13 +324,60 @@ func (i *priorityTestIssue) create(projectKey, priorityID string) error {
 		if err == nil {
 			break
 		}
-		if !strings.Contains(err.Error(), "The priority selected is invalid") || time.Now().After(deadline) {
+		if !strings.Contains(err.Error(), "The priority selected is invalid") {
 			return fmt.Errorf("creating issue: %w", err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("creating issue: %w; %s", err, describeTestPriority(ctx, i.client, project.ID, priorityID))
 		}
 		time.Sleep(priorityIssuePoll)
 	}
 	i.project, i.key = projectKey, created.Key
 	return nil
+}
+
+// describeTestPriority says which priority schemes hold the priority and
+// whether Jira offers it in the project, for the error of an issue that Jira
+// keeps refusing it.
+func describeTestPriority(ctx context.Context, client *atlassian.Client, projectID, priorityID string) string {
+	var schemes struct {
+		Values []struct {
+			ID      string `json:"id"`
+			Schemes struct {
+				Values []struct {
+					Name string `json:"name"`
+				} `json:"values"`
+			} `json:"schemes"`
+		} `json:"values"`
+	}
+	if err := client.Get(ctx, "/rest/api/3/priority/search?expand=schemes&id="+atlassian.QueryEscape(priorityID), &schemes); err != nil {
+		return fmt.Sprintf("reading the schemes of priority %s: %s", priorityID, err)
+	}
+	var names []string
+	for _, priority := range schemes.Values {
+		if priority.ID != priorityID {
+			continue
+		}
+		for _, scheme := range priority.Schemes.Values {
+			names = append(names, strconv.Quote(scheme.Name))
+		}
+	}
+	var offered struct {
+		Values []struct {
+			ID string `json:"id"`
+		} `json:"values"`
+	}
+	if err := client.Get(ctx, "/rest/api/3/priority/search?projectId="+atlassian.QueryEscape(projectID)+
+		"&id="+atlassian.QueryEscape(priorityID), &offered); err != nil {
+		return fmt.Sprintf("priority %s is in the schemes [%s]; reading the project's priorities: %s",
+			priorityID, strings.Join(names, ", "), err)
+	}
+	inProject := false
+	for _, priority := range offered.Values {
+		inProject = inProject || priority.ID == priorityID
+	}
+	return fmt.Sprintf("priority %s is in the schemes [%s], and Jira offers it in project %s: %t",
+		priorityID, strings.Join(names, ", "), projectID, inProject)
 }
 
 // priorityIssueTimeout is how long create keeps trying an issue with a new

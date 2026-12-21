@@ -104,14 +104,19 @@ func sweepPriorityScheme(ctx context.Context, client *atlassian.Client, id, name
 func prioritySchemeTestPriorities(t *testing.T, name string) string {
 	avatarID := systemPriorityAvatarIDs(t)[0]
 	config := ""
+	// One after another: Jira adds each new priority to the default priority
+	// scheme in the background, and has refused one created together with
+	// others for issues for minutes.
+	dependsOn := ""
 	for _, p := range []string{"a", "b", "c"} {
 		config += fmt.Sprintf(`
 resource "atlassian_jira_priority" "%[2]s" {
   name         = "%[1]s-%[2]s"
   status_color = "#4a6785"
-  avatar_id    = %[3]s
+  avatar_id    = %[3]s%[4]s
 }
-`, name, p, avatarID)
+`, name, p, avatarID, dependsOn)
+		dependsOn = fmt.Sprintf("\n  depends_on   = [atlassian_jira_priority.%s]", p)
 	}
 	return config
 }
