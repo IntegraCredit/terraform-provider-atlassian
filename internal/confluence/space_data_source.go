@@ -3,7 +3,6 @@ package confluence
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -80,13 +79,12 @@ func (d *spaceDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 	}
 
 	key := config.Key.ValueString()
-	r := &spaceResource{client: d.client}
-	space, statusCode, err := r.readSpaceV1(ctx, key)
+	space, err := findSpaceByKey(ctx, d.client, key)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading Confluence space", err.Error())
 		return
 	}
-	if statusCode == http.StatusNotFound {
+	if space == nil {
 		resp.Diagnostics.AddError(
 			"Confluence space not found",
 			fmt.Sprintf("No Confluence space found with key %q", key),
