@@ -72,7 +72,10 @@ func (r *projectResource) Metadata(_ context.Context, req resource.MetadataReque
 
 func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a Jira Cloud project.",
+		Description: "Manages a Jira Cloud project. When Jira fails a create but leaves a half-made project, " +
+			"the provider permanently deletes that project and sends the create again. It does so only when the key " +
+			"was free before the create, the project's key, name, type and lead match the configuration, and Jira " +
+			"reports that it has no issues.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The ID of the project.",
@@ -158,8 +161,7 @@ func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest
 		AssigneeType:   plan.AssigneeType.ValueString(),
 	}
 
-	var result jiraProjectAPIResponse
-	err := r.client.Post(ctx, "/rest/api/3/project", body, &result)
+	result, err := createProject(ctx, r.client, body)
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating project", err.Error())
 		return

@@ -2,6 +2,7 @@ package atlassian
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -514,6 +515,44 @@ func TestServerErrorRetry(t *testing.T) {
 	}
 }
 
+// TestServerErrorRetriesRunOut returns a *ServerError with the last answer's
+// status and body when an idempotent request gets a server error on every
+// attempt.
+func TestServerErrorRetriesRunOut(t *testing.T) {
+	noBackoff(t)
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"errorMessages":["unavailable"]}`)) //nolint:errcheck
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(ClientConfig{URL: server.URL, User: "user@example.com", Token: "token", Version: "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	resp, err := client.Do(context.Background(), http.MethodDelete, "/priority/1", nil)
+	if resp != nil {
+		resp.Body.Close()
+		t.Errorf("got a response, want none")
+	}
+	var serverErr *ServerError
+	if !errors.As(err, &serverErr) {
+		t.Fatalf("error = %v, want a *ServerError", err)
+	}
+	if serverErr.StatusCode != http.StatusServiceUnavailable || serverErr.Body != `{"errorMessages":["unavailable"]}` ||
+		serverErr.Retries != maxRetries {
+		t.Errorf("ServerError = %+v, want 503, Jira's answer and %d retries", serverErr, maxRetries)
+	}
+	if want := "server error (HTTP 503) after 5 retries: {\"errorMessages\":[\"unavailable\"]}"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+	if got := attempts.Load(); got != maxRetries+1 {
+		t.Errorf("attempts = %d, want %d", got, maxRetries+1)
+	}
+}
+
 // TestPostServerError fails a POST that ends in a server error, with Jira's
 // answer, without sending it again. Marked Idempotent, the POST is retried.
 func TestPostServerError(t *testing.T) {
@@ -610,6 +649,14 @@ func noBackoff(t *testing.T) *[]int {
 
 const lockConflictBody = `{"errorMessages":["Failed to acquire lock"],"errors":{}}`
 
+// migrationConflictBody is Jira's 409 for a change that moves issues while
+// another change is moving issues on the site.
+const migrationConflictBody = `{"errorMessages":["An existing migration is currently in progress."],"errors":{}}`
+
+// taskConflictBody is Jira's 409 for a change that starts a task, such as a
+// project's workflow scheme switch, while another task runs on the site.
+const taskConflictBody = `{"errorMessages":["Another task is currently running, please try again later."],"errors":{"conflictingTaskId":"11977"}}`
+
 // conflictServer answers 409 with conflictBody to the first conflicts
 // requests and 200 to the rest. It checks that every request carries
 // wantBody, and counts the requests.
@@ -639,30 +686,34 @@ func conflictServer(t *testing.T, conflictBody string, conflicts int32, wantBody
 	return client, &requests
 }
 
-// TestLockConflictRetry retries Jira's 409 "Failed to acquire lock" whatever
+// TestLockConflictRetry retries Jira's 409 "Failed to acquire lock", its 409
+// for a migration in progress and its 409 for another task running, whatever
 // the method, a POST or PATCH included, and returns the response of the retry.
 func TestLockConflictRetry(t *testing.T) {
+	bodies := map[string]string{"lock": lockConflictBody, "migration": migrationConflictBody, "task": taskConflictBody}
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
-		t.Run(method, func(t *testing.T) {
-			waits := noBackoff(t)
-			client, requests := conflictServer(t, lockConflictBody, 1, `{"name":"x"}`)
+		for name, body := range bodies {
+			t.Run(method+" "+name, func(t *testing.T) {
+				waits := noBackoff(t)
+				client, requests := conflictServer(t, body, 1, `{"name":"x"}`)
 
-			resp, err := client.Do(context.Background(), method, "/statuses", []byte(`{"name":"x"}`))
-			if err != nil {
-				t.Fatalf("unexpected error: %s", err)
-			}
-			defer resp.Body.Close()
+				resp, err := client.Do(context.Background(), method, "/statuses", []byte(`{"name":"x"}`))
+				if err != nil {
+					t.Fatalf("unexpected error: %s", err)
+				}
+				defer resp.Body.Close()
 
-			if resp.StatusCode != http.StatusOK {
-				t.Errorf("status = %d, want 200", resp.StatusCode)
-			}
-			if got := requests.Load(); got != 2 {
-				t.Errorf("requests = %d, want 2", got)
-			}
-			if !slices.Equal(*waits, []int{0}) {
-				t.Errorf("backoff attempts = %v, want [0]", *waits)
-			}
-		})
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("status = %d, want 200", resp.StatusCode)
+				}
+				if got := requests.Load(); got != 2 {
+					t.Errorf("requests = %d, want 2", got)
+				}
+				if !slices.Equal(*waits, []int{0}) {
+					t.Errorf("backoff attempts = %v, want [0]", *waits)
+				}
+			})
+		}
 	}
 }
 

@@ -18,6 +18,8 @@ All unit test mocks must match Go struct field types exactly:
 
 Mocks serving paginated endpoints (`GetAllPages`) must include `"isLast": true` in the response. Without this, `GetAllPages` loops indefinitely and tests hang.
 
+The screen, screen scheme, issue type scheme and issue type screen scheme resources read one item through the list endpoint filtered with `id={id}`, and their data sources filter with `queryString={name}`. Mocks that ignore the query still work, because the code keeps matching the ID or exact name; `lookup_filters_test.go` checks the filters are sent.
+
 Single-page mock format:
 
 ```json
@@ -82,6 +84,8 @@ Full dependency order (outermost → innermost):
 6. Fundamentals: `project_role`, `project`, `group`
 
 The `atlassian_jira_field_scheme` sweeper depends on `atlassian_jira_project` for the same reason: Jira answers 409 when deleting a field scheme a project uses.
+
+The `atlassian_jira_project` sweeper depends on `atlassian_jira_automation_rule`, so a test rule goes before the project its scope names. The rule sweeper disables each `tf-acc-test-` rule before deleting it: Jira deletes only a disabled rule.
 
 Adding `atlassian_jira_project` to the `atlassian_jira_permission_scheme` sweeper's `Dependencies` list is required to prevent "scheme is in use" 400 errors during cleanup.
 
@@ -152,26 +156,30 @@ Integration tests: create the parent resource first (never rely on built-in defa
 - Known gap: does not paginate; add unit test with `isLast: false` and target field absent to document the limitation
 
 **issue_type_scheme_data_source**
-- API: `GET /rest/api/3/issuetypescheme` (paginated) + `GET /rest/api/3/issuetypescheme/mapping?issueTypeSchemeId={id}`
+- API: `GET /rest/api/3/issuetypescheme?queryString={name}` (paginated, case-insensitive substring match; exact name picked) + `GET /rest/api/3/issuetypescheme/mapping?issueTypeSchemeId={id}`
 - Mock trap: mapping response items must have `issueTypeSchemeId` matching the scheme under test, otherwise silently filtered and `issue_type_ids` is empty
 
 **issue_type_screen_scheme_data_source**
-- API: `GET /rest/api/3/issuetypescreenscheme` (paginated via GetAllPages)
+- API: `GET /rest/api/3/issuetypescreenscheme?queryString={name}` (paginated via GetAllPages, case-insensitive substring match; exact name picked)
 
 **field_scheme_data_source**
 - API: `GET /rest/api/3/config/fieldschemes?query={name}` (paginated, substring match; exact name picked) + `GET /rest/api/3/config/fieldschemes/{id}/fields`
 - Mock: `FakeFieldSchemes` in `field_scheme_fake_test.go` serves every field scheme endpoint, including locked and hidden fields
 
+**automation_rule_data_source**
+- API: `GET {gateway}/automation/public/jira/{cloudId}/rest/v1/rule/{uuid}`, or `GET .../rule/summary?limit=100` (cursor paginated) to find a rule by name
+- Mock: `FakeAutomation` in `automation_rule_fake_test.go` serves the automation rule API and `/_edge/tenant_info`, and answers like the live API (parse errors for missing keys, schemaVersion and component IDs set by the server, 415 for a DELETE without Content-Type, 400 for deleting an enabled rule)
+
 **screen_data_source**
-- API: `GET /rest/api/3/screens?maxResults=100&startAt={n}` (manual pagination)
+- API: `GET /rest/api/3/screens?queryString={name}&maxResults=100&startAt={n}` (manual pagination, case-insensitive substring match; exact name picked)
 
 **screen_scheme_data_source**
-- API: `GET /rest/api/3/screenscheme` (paginated via GetAllPages)
+- API: `GET /rest/api/3/screenscheme?queryString={name}` (paginated via GetAllPages, case-insensitive substring match; exact name picked)
 - Mock note: `screens` field values must be JSON integers (Go helper converts int64 → string)
 
 **workflow_data_source**
-- API: `GET /rest/api/3/workflow/search?workflowName={name}&expand=statuses`
-- Two not-found paths: API 404 (status code), and API 200 with name mismatch in values — both must be tested
+- API: `POST /rest/api/3/workflows` with `{"workflowNames": [name]}` (the bulk read the resource uses)
+- Two not-found paths: API 404 (status code), and API 200 with name mismatch in workflows — both must be tested
 
 **workflow_scheme_data_source**
 - API: `GET /rest/api/3/workflowscheme` (paginated via GetAllPages)

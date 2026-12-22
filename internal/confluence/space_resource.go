@@ -46,12 +46,17 @@ type spaceCreateV2Response struct {
 	Key string      `json:"key"`
 }
 
-// spaceV1Response is the response from GET /wiki/rest/api/space/{key}?expand=description.plain.
-// The v1 API returns description correctly; v2 GET returns an empty description object.
-type spaceV1Response struct {
+// spaceStatusTrashed is the status of a space in Confluence's trash.
+const spaceStatusTrashed = "trashed"
+
+// spaceV2Response is a space from GET /wiki/api/v2/spaces/{id} or
+// GET /wiki/api/v2/spaces. The description is empty unless the request asks
+// for a format with description-format.
+type spaceV2Response struct {
 	ID          json.Number `json:"id"`
 	Key         string      `json:"key"`
 	Name        string      `json:"name"`
+	Status      string      `json:"status"`
 	Description *struct {
 		Plain *struct {
 			Value string `json:"value"`
@@ -161,9 +166,8 @@ func (r *spaceResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	// The v2 GET response returns an empty description object; use v1 to read
-	// the actual stored state including description.
-	space, statusCode, err := r.readSpaceV1(ctx, createResult.Key)
+	// Read the stored state, including the description.
+	space, statusCode, err := readSpace(ctx, r.client, createResult.ID.String())
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading Confluence space after create", err.Error())
 		return
@@ -188,27 +192,7 @@ func (r *spaceResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
-	key := state.Key.ValueString()
-
-	// After import, key may be empty; look it up from the space ID via v2.
-	if key == "" {
-		var v2result struct {
-			Key string `json:"key"`
-		}
-		apiPath := fmt.Sprintf("/wiki/api/v2/spaces/%s", atlassian.PathEscape(state.ID.ValueString()))
-		statusCode, err := r.client.GetWithStatus(ctx, apiPath, &v2result)
-		if err != nil {
-			resp.Diagnostics.AddError("Error reading Confluence space", err.Error())
-			return
-		}
-		if statusCode == http.StatusNotFound {
-			resp.State.RemoveResource(ctx)
-			return
-		}
-		key = v2result.Key
-	}
-
-	space, statusCode, err := r.readSpaceV1(ctx, key)
+	space, statusCode, err := readSpace(ctx, r.client, state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading Confluence space", err.Error())
 		return
@@ -253,8 +237,8 @@ func (r *spaceResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	// Re-read via v1 to populate fresh state.
-	space, statusCode, err := r.readSpaceV1(ctx, key)
+	// Re-read to populate fresh state.
+	space, statusCode, err := readSpace(ctx, r.client, state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading Confluence space after update", err.Error())
 		return
@@ -329,23 +313,43 @@ func (r *spaceResource) ImportState(ctx context.Context, req resource.ImportStat
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// readSpaceV1 fetches a Confluence space by key using the v1 API with description expansion.
-// Returns (nil, 404, nil) if the space is not found.
-func (r *spaceResource) readSpaceV1(ctx context.Context, key string) (*spaceV1Response, int, error) {
-	apiPath := fmt.Sprintf("/wiki/rest/api/space/%s?expand=description.plain", atlassian.PathEscape(key))
-	var result spaceV1Response
-	statusCode, err := r.client.GetWithStatus(ctx, apiPath, &result)
+// readSpace fetches a Confluence space by ID with its plain description.
+// Returns (nil, 404, nil) if the space is not found or is in the trash.
+func readSpace(ctx context.Context, client *atlassian.Client, id string) (*spaceV2Response, int, error) {
+	apiPath := fmt.Sprintf("/wiki/api/v2/spaces/%s?description-format=plain", atlassian.PathEscape(id))
+	var result spaceV2Response
+	statusCode, err := client.GetWithStatus(ctx, apiPath, &result)
 	if err != nil {
 		return nil, statusCode, err
 	}
-	if statusCode == http.StatusNotFound {
+	if statusCode == http.StatusNotFound || result.Status == spaceStatusTrashed {
 		return nil, http.StatusNotFound, nil
 	}
 	return &result, statusCode, nil
 }
 
-// descriptionValue extracts the plain description value from a v1 space response.
-func descriptionValue(s *spaceV1Response) string {
+// findSpaceByKey fetches a Confluence space by key with its plain
+// description. Returns (nil, nil) if no space outside the trash has the key.
+func findSpaceByKey(ctx context.Context, client *atlassian.Client, key string) (*spaceV2Response, error) {
+	apiPath := fmt.Sprintf("/wiki/api/v2/spaces?keys=%s&description-format=plain", atlassian.QueryEscape(key))
+	values, err := client.GetAllPagesCursor(ctx, apiPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, raw := range values {
+		var space spaceV2Response
+		if err := json.Unmarshal(raw, &space); err != nil {
+			return nil, fmt.Errorf("decoding space: %w", err)
+		}
+		if strings.EqualFold(space.Key, key) && space.Status != spaceStatusTrashed {
+			return &space, nil
+		}
+	}
+	return nil, nil
+}
+
+// descriptionValue extracts the plain description value from a space.
+func descriptionValue(s *spaceV2Response) string {
 	if s.Description != nil && s.Description.Plain != nil {
 		return s.Description.Plain.Value
 	}

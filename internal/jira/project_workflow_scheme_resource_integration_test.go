@@ -42,9 +42,9 @@ func TestIntegrationProjectWorkflowSchemeResource_basic(t *testing.T) {
 				),
 			},
 			{
-				// Switching schemes must be one in-place assignment, not a replace
-				// that passes through the default scheme. The project has no issues,
-				// so Jira accepts the change.
+				// Switching schemes must be one in-place switch, not a replace that
+				// passes through the default scheme. Both schemes give every issue
+				// type Jira's workflow, so the switch needs no status mappings.
 				Config: testIntegrationProjectWorkflowSchemeConfig(projectKey, rName, leadAccountID, "other"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{

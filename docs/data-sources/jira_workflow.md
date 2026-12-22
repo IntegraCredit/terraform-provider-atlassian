@@ -2,18 +2,23 @@
 page_title: "atlassian_jira_workflow Data Source"
 subcategory: ""
 description: |-
-    Use this data source to look up a Jira Cloud workflow by name.
+    Use this data source to look up a Jira Cloud workflow by name. It reads the workflow through Jira's bulk workflow API, as the atlassian_jira_workflow resource does, and gives its statuses, status properties and transitions in the resource's form.
 ---
 
 # atlassian_jira_workflow (Data Source)
 
-Use this data source to look up a Jira Cloud workflow by name.
+Use this data source to look up a Jira Cloud workflow by name. It reads the workflow through Jira's bulk workflow API, as the `atlassian_jira_workflow` resource does, and gives its statuses, status properties and transitions in the resource's form.
 
 ## Example Usage
 
 ```terraform
 data "atlassian_jira_workflow" "example" {
   name = "Software Simplified Workflow"
+}
+
+# The name of each transition, by transition ID.
+output "transition_names" {
+  value = { for id, t in data.atlassian_jira_workflow.example.transitions : id => t.name }
 }
 ```
 
@@ -28,4 +33,154 @@ data "atlassian_jira_workflow" "example" {
 
 - `description` (String) The description of the workflow.
 - `id` (String) The entity ID (UUID) of the workflow.
-- `statuses` (List of String) List of status IDs used by the workflow.
+- `status_properties` (Map of Map of String) The properties of the workflow's statuses, keyed by status ID. A status with no properties is not listed.
+- `statuses` (List of String) The IDs of the statuses the workflow uses, in Jira's order.
+- `transitions` (Map of Object) The workflow's transitions, keyed by transition ID, in the form of the `transitions` attribute of the `atlassian_jira_workflow` resource. (see [below for nested schema](#nestedatt--transitions))
+
+<a id="nestedatt--transitions"></a>
+### Nested Schema for `transitions`
+
+Read-Only:
+
+- `actions` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--actions))
+- `conditions` (Object) (see [below for nested schema](#nestedobjatt--transitions--conditions))
+- `custom_issue_event_id` (String)
+- `description` (String)
+- `from` (Set of String)
+- `name` (String)
+- `properties` (Map of String)
+- `screen_id` (String)
+- `screen_rule` (Object) (see [below for nested schema](#nestedobjatt--transitions--screen_rule))
+- `to` (String)
+- `triggers` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--triggers))
+- `type` (String)
+- `validators` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--validators))
+
+<a id="nestedobjatt--transitions--actions"></a>
+### Nested Schema for `transitions.actions`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+<a id="nestedobjatt--transitions--conditions"></a>
+### Nested Schema for `transitions.conditions`
+
+Read-Only:
+
+- `groups` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups))
+- `operation` (String)
+- `rules` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--rules))
+
+<a id="nestedobjatt--transitions--conditions--groups"></a>
+### Nested Schema for `transitions.conditions.groups`
+
+Read-Only:
+
+- `groups` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--groups))
+- `operation` (String)
+- `rules` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--rules))
+
+<a id="nestedobjatt--transitions--conditions--groups--groups"></a>
+### Nested Schema for `transitions.conditions.groups.groups`
+
+Read-Only:
+
+- `groups` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--groups--groups))
+- `operation` (String)
+- `rules` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--groups--rules))
+
+<a id="nestedobjatt--transitions--conditions--groups--groups--groups"></a>
+### Nested Schema for `transitions.conditions.groups.groups.groups`
+
+Read-Only:
+
+- `groups` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--groups--groups--groups))
+- `operation` (String)
+- `rules` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--groups--groups--rules))
+
+<a id="nestedobjatt--transitions--conditions--groups--groups--groups--groups"></a>
+### Nested Schema for `transitions.conditions.groups.groups.groups.groups`
+
+Read-Only:
+
+- `operation` (String)
+- `rules` (List of Object) (see [below for nested schema](#nestedobjatt--transitions--conditions--groups--groups--groups--groups--rules))
+
+<a id="nestedobjatt--transitions--conditions--groups--groups--groups--groups--rules"></a>
+### Nested Schema for `transitions.conditions.groups.groups.groups.groups.rules`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+
+<a id="nestedobjatt--transitions--conditions--groups--groups--groups--rules"></a>
+### Nested Schema for `transitions.conditions.groups.groups.groups.rules`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+
+<a id="nestedobjatt--transitions--conditions--groups--groups--rules"></a>
+### Nested Schema for `transitions.conditions.groups.groups.rules`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+
+<a id="nestedobjatt--transitions--conditions--groups--rules"></a>
+### Nested Schema for `transitions.conditions.groups.rules`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+
+<a id="nestedobjatt--transitions--conditions--rules"></a>
+### Nested Schema for `transitions.conditions.rules`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+
+<a id="nestedobjatt--transitions--screen_rule"></a>
+### Nested Schema for `transitions.screen_rule`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+<a id="nestedobjatt--transitions--triggers"></a>
+### Nested Schema for `transitions.triggers`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)
+
+
+<a id="nestedobjatt--transitions--validators"></a>
+### Nested Schema for `transitions.validators`
+
+Read-Only:
+
+- `parameters` (Map of String)
+- `rule_key` (String)

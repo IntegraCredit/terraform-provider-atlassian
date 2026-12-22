@@ -18,8 +18,9 @@ import (
 
 func init() {
 	resource.AddTestSweepers("atlassian_jira_group", &resource.Sweeper{
-		Name: "atlassian_jira_group",
-		F:    sweepGroups,
+		Name:         "atlassian_jira_group",
+		Dependencies: []string{"atlassian_jira_group_membership"},
+		F:            sweepGroups,
 	})
 }
 
@@ -171,9 +172,11 @@ func testDeleteGroupOutOfBand(resourceAddr string) resource.TestCheckFunc {
 
 		// Jira's groups are eventually consistent. A group created a moment
 		// ago can answer DELETE with 404, which DeleteWithStatus treats as
-		// success, and a deleted group can still be returned by GET. Delete
-		// until GET agrees the group is gone, so the next refresh sees it gone.
+		// success, and a deleted group can still be returned by GET, even
+		// after a GET that answered 404. Delete until GET answers 404
+		// groupGoneReads times in a row, so the next refresh sees it gone.
 		deadline := time.Now().Add(groupDisappearTimeout)
+		gone := 0
 		for {
 			delStatus, delErr := client.DeleteWithStatus(ctx, groupPath)
 			if delErr != nil {
@@ -186,12 +189,18 @@ func testDeleteGroupOutOfBand(resourceAddr string) resource.TestCheckFunc {
 				return fmt.Errorf("checking group after out-of-band delete: %w", getErr)
 			}
 			if getStatus == http.StatusNotFound {
+				gone++
+			} else {
+				gone = 0
+			}
+			if gone == groupGoneReads {
 				return nil
 			}
 
 			if time.Now().After(deadline) {
-				return fmt.Errorf("group %s still exists %s after out-of-band delete (last DELETE status %d)",
-					groupID, groupDisappearTimeout, delStatus)
+				return fmt.Errorf("%s after the out-of-band delete, Jira had not answered 404 for group %s %d times in a row "+
+					"(last GET status %d, last DELETE status %d)",
+					groupDisappearTimeout, groupID, groupGoneReads, getStatus, delStatus)
 			}
 			time.Sleep(groupDisappearPoll)
 		}
@@ -201,4 +210,6 @@ func testDeleteGroupOutOfBand(resourceAddr string) resource.TestCheckFunc {
 const (
 	groupDisappearTimeout = time.Minute
 	groupDisappearPoll    = 2 * time.Second
+	// groupGoneReads is how many 404s in a row the delete waits for.
+	groupGoneReads = 3
 )

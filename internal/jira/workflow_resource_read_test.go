@@ -91,9 +91,9 @@ func readFixture(t *testing.T) []byte {
 	return data
 }
 
-// nestFixtureConditions puts one more condition group under the deepest group
-// of transition 21, making the conditions 4 levels deep.
-func nestFixtureConditions(t *testing.T, fixture []byte) []byte {
+// nestFixtureConditions puts more levels of condition groups under the
+// deepest group of transition 21, which is 3 levels deep.
+func nestFixtureConditions(t *testing.T, fixture []byte, more int) []byte {
 	t.Helper()
 	var doc map[string]interface{}
 	if err := json.Unmarshal(fixture, &doc); err != nil {
@@ -107,11 +107,16 @@ func nestFixtureConditions(t *testing.T, fixture []byte) []byte {
 		}
 		level2 := tm["conditions"].(map[string]interface{})["conditionGroups"].([]interface{})[0].(map[string]interface{})
 		level3 := level2["conditionGroups"].([]interface{})[0].(map[string]interface{})
-		level3["conditionGroups"] = []interface{}{map[string]interface{}{
-			"operation":       "ANY",
-			"conditions":      []interface{}{map[string]interface{}{"ruleKey": "system:restrict-issue-transition", "parameters": map[string]interface{}{}}},
-			"conditionGroups": []interface{}{},
-		}}
+		group := level3
+		for range more {
+			nested := map[string]interface{}{
+				"operation":       "ANY",
+				"conditions":      []interface{}{map[string]interface{}{"ruleKey": "system:restrict-issue-transition", "parameters": map[string]interface{}{}}},
+				"conditionGroups": []interface{}{},
+			}
+			group["conditionGroups"] = []interface{}{nested}
+			group = nested
+		}
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -145,12 +150,15 @@ func readWorkflowState(t *testing.T, r *workflowResource, id string, statuses []
 	}
 	prior := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(tfType, nil)}
 	if diags := prior.Set(ctx, &workflowResourceModel{
-		ID:          types.StringValue(id),
-		Name:        types.StringValue(fixtureWorkflowName),
-		Description: types.StringValue(""),
-		Statuses:    statusList,
-		Transitions: types.MapNull(workflowTransitionObjectType()),
-		Version:     types.ObjectNull(workflowVersionAttrTypes),
+		ID:               types.StringValue(id),
+		Name:             types.StringValue(fixtureWorkflowName),
+		Description:      types.StringValue(""),
+		Statuses:         statusList,
+		Transitions:      types.MapNull(workflowTransitionObjectType()),
+		StatusMappings:   types.SetNull(workflowStatusMappingObjectType()),
+		StatusProperties: types.MapNull(statusPropertiesType),
+		ChangeSummary:    types.StringNull(),
+		Version:          types.ObjectNull(workflowVersionAttrTypes),
 	}); diags.HasError() {
 		t.Fatalf("building prior state: %v", diags)
 	}
@@ -213,6 +221,7 @@ func TestWorkflowResourceRead_Transitions(t *testing.T) {
 	want := map[string]workflowTransitionValue{
 		"1": {
 			Name: "Create", Type: "INITIAL", From: []string{}, To: strPtr("10000"),
+			Conditions: noConditions(),
 			Validators: []workflowRuleValue{{
 				RuleKey:    "system:check-permission-validator",
 				Parameters: map[string]string{"permissionKey": "CREATE_ISSUES"},
@@ -223,21 +232,21 @@ func TestWorkflowResourceRead_Transitions(t *testing.T) {
 		"21": {
 			Name: "Request review", Description: "Send for review", Type: "DIRECTED",
 			From: []string{"3"}, To: strPtr("10100"),
-			Conditions: &workflowConditionGroup1{
+			Conditions: conditionsValue(t, &workflowConditionGroup{
 				Operation: "ALL",
 				Rules: []workflowRuleValue{restrict(map[string]string{
 					"accountIds": "allow-assignee", "roleIds": "", "groupIds": "", "permissionKeys": "",
 					"groupCustomFields": "", "allowUserCustomFields": "", "denyUserCustomFields": "",
 				})},
-				Groups: []workflowConditionGroup2{{
+				Groups: []workflowConditionGroup{{
 					Operation: "ANY",
 					Rules:     []workflowRuleValue{restrict(restrictParameters("RESOLVE_ISSUES"))},
-					Groups: []workflowConditionGroup3{{
+					Groups: []workflowConditionGroup{{
 						Operation: "ALL",
 						Rules:     []workflowRuleValue{restrict(restrictParameters("CLOSE_ISSUES"))},
 					}},
 				}},
-			},
+			}),
 			Validators: none, Actions: none,
 			Triggers: []workflowRuleValue{{
 				RuleKey:    "system:pull-request-created-trigger",
@@ -247,6 +256,7 @@ func TestWorkflowResourceRead_Transitions(t *testing.T) {
 		},
 		"31": {
 			Name: "Done", Type: "DIRECTED", From: []string{"10000", "10100", "3"}, To: strPtr("10002"),
+			Conditions: noConditions(),
 			Validators: none, Triggers: none,
 			Actions: []workflowRuleValue{{
 				RuleKey:    "system:update-field",
@@ -256,6 +266,7 @@ func TestWorkflowResourceRead_Transitions(t *testing.T) {
 		},
 		"11": {
 			Name: "Open", Type: "GLOBAL", From: []string{}, To: strPtr("10000"),
+			Conditions: noConditions(),
 			Validators: none, Triggers: none,
 			Actions: []workflowRuleValue{{
 				RuleKey:    "system:update-field",
@@ -334,14 +345,14 @@ func TestWorkflowResourceRead_RetriesServerError(t *testing.T) {
 // TestWorkflowResourceRead_ConditionsTooDeep fails, rather than drop levels,
 // when the conditions nest deeper than the schema holds.
 func TestWorkflowResourceRead_ConditionsTooDeep(t *testing.T) {
-	mock := &workflowReadMock{t: t, fixture: nestFixtureConditions(t, readFixture(t))}
+	mock := &workflowReadMock{t: t, fixture: nestFixtureConditions(t, readFixture(t), 3)}
 	r := &workflowResource{client: mock.client()}
 
 	resp := readWorkflowState(t, r, fixtureWorkflowID, nil)
 	if !resp.Diagnostics.HasError() {
-		t.Fatal("Read succeeded, want an error for conditions 4 levels deep")
+		t.Fatal("Read succeeded, want an error for conditions 6 levels deep")
 	}
-	if detail := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(detail, "more than 3 levels") ||
+	if detail := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(detail, "more than 5 levels") ||
 		!strings.Contains(detail, "Request review") {
 		t.Errorf("error detail = %q", detail)
 	}
