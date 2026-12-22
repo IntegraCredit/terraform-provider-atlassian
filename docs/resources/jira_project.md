@@ -2,12 +2,12 @@
 page_title: "atlassian_jira_project Resource"
 subcategory: ""
 description: |-
-    Manages a Jira Cloud project.
+    Manages a Jira Cloud project. When Jira fails a create but leaves a half-made project, the provider permanently deletes that project and sends the create again. It does so only when the key was free before the create, the project's key, name, type and lead match the configuration, and Jira reports that it has no issues.
 ---
 
 # atlassian_jira_project (Resource)
 
-Manages a Jira Cloud project.
+Manages a Jira Cloud project. When Jira fails a create but leaves a half-made project, the provider permanently deletes that project and sends the create again. It does so only when the key was free before the create, the project's key, name, type and lead match the configuration, and Jira reports that it has no issues.
 
 ## Example Usage
 

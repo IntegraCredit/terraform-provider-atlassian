@@ -212,11 +212,15 @@ func TestAccProjectResource_Read_NotFound(t *testing.T) {
 	projectKey := fmt.Sprintf("T%s", suffix)
 	projectName := fmt.Sprintf("tf-test-%s", acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum))
 
+	var created atomic.Bool
 	var readCount atomic.Int32
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == "GET" && !created.Load():
+			w.WriteHeader(http.StatusNotFound)
 		case r.Method == "POST" && r.URL.Path == "/rest/api/3/project":
+			created.Store(true)
 			var body map[string]string
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
