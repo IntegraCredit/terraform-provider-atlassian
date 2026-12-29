@@ -34,9 +34,12 @@ type workflowUpdateMock struct {
 	doc              []byte
 	validationErrors []map[string]interface{}
 	taskID           string
-	requests         []string
-	validations      []json.RawMessage
-	updates          []json.RawMessage
+	// updateStatus, when set, is the HTTP status the update answers with
+	// after it has applied the change.
+	updateStatus int
+	requests     []string
+	validations  []json.RawMessage
+	updates      []json.RawMessage
 	// projectUsages are the projects that use the workflow, each with the
 	// issue types that use it. While there are any, an update that removes a
 	// status needs status mappings, as in Jira.
@@ -223,6 +226,10 @@ func (m *workflowUpdateMock) client() *atlassian.Client {
 				return
 			}
 			m.doc = doc
+			if m.updateStatus != 0 {
+				http.Error(w, "Bad gateway", m.updateStatus)
+				return
+			}
 			var taskID interface{}
 			if m.taskID != "" {
 				taskID = m.taskID
@@ -554,6 +561,37 @@ func TestWorkflowResourceUpdate_WaitsForTask(t *testing.T) {
 	i := slices.Index(mock.requests, "GET /rest/api/3/task/10010")
 	if i < 0 || i != len(mock.requests)-2 {
 		t.Errorf("requests = %v, want the task polled before the read back", mock.requests)
+	}
+}
+
+// TestWorkflowResourceUpdate_ServerError says that the update may have applied
+// when it gets a server error, and does not send it again. An error that means
+// Jira refused it does not say so.
+func TestWorkflowResourceUpdate_ServerError(t *testing.T) {
+	tests := []struct {
+		status     int
+		want       string
+		mayApplied bool
+	}{
+		{http.StatusBadGateway, "the update got a server error (HTTP 502) and may have applied in Jira; plan again", true},
+		{http.StatusBadRequest, "unexpected status 400: Bad gateway", false},
+		{http.StatusNotFound, "the update was refused (HTTP 404)", false},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			mock, r, state := newUpdateMock(t)
+			mock.updateStatus = tt.status
+
+			resp := runUpdate(r, state, updatePlan(t, state, addMergedStatus(t)))
+			errs := resp.Diagnostics.Errors()
+			if len(errs) != 1 || !strings.Contains(errs[0].Detail(), tt.want) ||
+				strings.Contains(errs[0].Detail(), "may have applied") != tt.mayApplied {
+				t.Errorf("errors = %v, want %q", errs, tt.want)
+			}
+			if len(mock.updates) != 1 {
+				t.Errorf("updates = %d, want 1", len(mock.updates))
+			}
+		})
 	}
 }
 

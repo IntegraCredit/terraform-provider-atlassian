@@ -877,7 +877,14 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 	}
 
 	var result workflowUpdateResponse
-	if err := r.client.Post(ctx, "/rest/api/3/workflows/update", body, &result); err != nil {
+	status, err := r.client.PostWithStatus(ctx, "/rest/api/3/workflows/update", body, &result)
+	if status >= http.StatusInternalServerError {
+		// The update can move issues, and the client does not send it again.
+		err = taskServerError("the update", status, err.Error())
+	} else if status == http.StatusNotFound {
+		err = fmt.Errorf("the update was refused (HTTP 404): Jira has no workflow %s", live.ID)
+	}
+	if err != nil {
 		resp.Diagnostics.AddError("Error updating workflow", err.Error())
 		return
 	}
