@@ -127,7 +127,8 @@ func (r *projectWorkflowSchemeResource) Create(ctx context.Context, req resource
 }
 
 // assign sets the project's workflow scheme. Jira replaces the current one, so
-// the same call serves Create, Update and the revert in Delete.
+// the same call serves Create and the revert in Delete. Update uses the
+// switch instead, which works while the project has issues.
 func (r *projectWorkflowSchemeResource) assign(ctx context.Context, projectID, schemeID string) error {
 	body := map[string]string{
 		"workflowSchemeId": schemeID,
