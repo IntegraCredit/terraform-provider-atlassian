@@ -34,6 +34,7 @@ provider "atlassian" {
 
 ### Optional
 
+- `api_gateway_url` (String) Base URL of Atlassian's API gateway, which serves the APIs a site does not serve itself, such as Jira automation rules. Defaults to https://api.atlassian.com. Falls back to ATLASSIAN_API_GATEWAY_URL env var.
 - `token` (String, Sensitive) Atlassian API token for authentication. Falls back to ATLASSIAN_TOKEN env var.
 - `url` (String) Atlassian Cloud instance URL (e.g. https://mysite.atlassian.net). Falls back to ATLASSIAN_URL env var.
 - `user` (String) Atlassian account email for API authentication. Falls back to ATLASSIAN_USER env var.

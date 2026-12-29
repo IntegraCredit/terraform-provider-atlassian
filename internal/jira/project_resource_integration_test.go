@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -18,7 +19,7 @@ import (
 func init() {
 	resource.AddTestSweepers("atlassian_jira_project", &resource.Sweeper{
 		Name:         "atlassian_jira_project",
-		Dependencies: []string{"atlassian_jira_group"},
+		Dependencies: []string{"atlassian_jira_group", "atlassian_jira_automation_rule"},
 		F:            sweepProjects,
 	})
 }
@@ -31,31 +32,76 @@ func sweepProjects(_ string) error {
 
 	ctx := context.Background()
 
-	allValues, err := client.GetAllPages(ctx, "/rest/api/3/project/search")
+	// The trash too: a project there keeps its issues, and with them the
+	// priorities they have, which Jira then refuses to delete.
+	allValues, err := client.GetAllPages(ctx, "/rest/api/3/project/search?status=live&status=deleted")
 	if err != nil {
 		return fmt.Errorf("listing projects for sweep: %w", err)
 	}
 
+	type sweptProject struct {
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	var projects []sweptProject
 	for _, raw := range allValues {
-		var project struct {
-			ID   string `json:"id"`
-			Key  string `json:"key"`
-			Name string `json:"name"`
-		}
+		var project sweptProject
 		if err := json.Unmarshal(raw, &project); err != nil {
 			continue
 		}
-		if !strings.HasPrefix(project.Name, "tf-acc-test-") && !strings.HasPrefix(project.Key, "TFACC") {
-			continue
-		}
-
-		delPath := fmt.Sprintf("/rest/api/3/project/%s", atlassian.PathEscape(project.Key))
-		_, delErr := client.DeleteWithStatus(ctx, delPath)
-		if delErr != nil {
-			fmt.Printf("[WARN] Failed to delete project %q (%s): %s\n", project.Name, project.Key, delErr)
+		if strings.HasPrefix(project.Name, "tf-acc-test-") || strings.HasPrefix(project.Key, "TFACC") {
+			projects = append(projects, project)
 		}
 	}
 
+	deadline := time.Now().Add(projectSweepBudget)
+	for i, project := range projects {
+		if time.Now().After(deadline) {
+			fmt.Printf("[INFO] Stopped deleting test projects after %s, so the sweepers after this one get "+
+				"their turn; the next sweep deletes the %d left\n", projectSweepBudget, len(projects)-i)
+			break
+		}
+		if err := deleteProjectForGood(ctx, client, project.Key); err != nil {
+			fmt.Printf("[WARN] Failed to delete project %q (%s): %s\n", project.Name, project.Key, err)
+		}
+	}
+
+	return nil
+}
+
+// projectSweepBudget is how long sweepProjects starts new deletes. A project
+// delete can take seconds, and a long trash would otherwise use up the sweep's
+// time before the sweepers that run after this one, such as the priority
+// sweeper.
+const projectSweepBudget = 5 * time.Minute
+
+// deleteProjectForGood deletes a test project and its issues, skipping the
+// trash. The provider's delete puts a project in the trash, where it keeps its
+// issues and the priorities and schemes they use, and the test user may not
+// delete issues. A project in the trash is restored first, since the delete
+// does not reach it. A project that is gone is no error.
+func deleteProjectForGood(ctx context.Context, client *atlassian.Client, key string) error {
+	deletePath := "/rest/api/3/project/" + atlassian.PathEscape(key) + "?enableUndo=false"
+	status, err := client.DeleteWithStatus(ctx, deletePath)
+	if err == nil && status != http.StatusNotFound {
+		return nil
+	}
+	restoreStatus, restoreErr := client.PostWithStatus(ctx,
+		"/rest/api/3/project/"+atlassian.PathEscape(key)+"/restore", struct{}{}, nil)
+	switch {
+	case restoreStatus == http.StatusNotFound && err == nil:
+		// Neither live nor in the trash.
+		return nil
+	case restoreStatus == http.StatusNotFound:
+		return fmt.Errorf("deleting project %s: %w", key, err)
+	case restoreErr != nil && err != nil:
+		return fmt.Errorf("deleting project %s: %w; restoring it from the trash: %v", key, err, restoreErr)
+	case restoreErr != nil:
+		return fmt.Errorf("restoring project %s from the trash: %w", key, restoreErr)
+	}
+	if _, err := client.DeleteWithStatus(ctx, deletePath); err != nil {
+		return fmt.Errorf("deleting project %s after restoring it: %w", key, err)
+	}
 	return nil
 }
 

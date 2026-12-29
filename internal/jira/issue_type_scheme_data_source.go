@@ -89,8 +89,9 @@ func (d *issueTypeSchemeDataSource) Read(ctx context.Context, req datasource.Rea
 
 	name := config.Name.ValueString()
 
-	// Fetch all issue type schemes and find by name.
-	allValues, err := d.client.GetAllPages(ctx, "/rest/api/3/issuetypescheme")
+	// Jira's queryString is a case-insensitive partial match, so the loop
+	// below still looks for the exact name.
+	allValues, err := d.client.GetAllPages(ctx, "/rest/api/3/issuetypescheme?queryString="+atlassian.QueryEscape(name))
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading issue type schemes", err.Error())
 		return

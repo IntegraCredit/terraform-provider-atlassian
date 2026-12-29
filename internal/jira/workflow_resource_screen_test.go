@@ -76,18 +76,18 @@ func TestWorkflowResourceRead_TransitionScreen(t *testing.T) {
 	}
 }
 
-// TestWorkflowResource_UnmanagedTransitionScreen reads a screen rule that
-// screen_id cannot manage as no screen, so refresh and plan still work. An
-// update keeps that rule as Jira holds it while transitions are left out. An
-// update that sets transitions stops before Jira changes anything, whether
-// screen_id is set or not, because the plan does not show the rule.
-func TestWorkflowResource_UnmanagedTransitionScreen(t *testing.T) {
+// TestWorkflowResource_AppScreenRule reads a screen rule other than
+// system:transition-screen, such as an app's, into screen_rule. An update
+// sends it back with its ID, whether transitions are set or left out; one
+// that leaves screen_rule out removes it, and one that sets screen_id
+// replaces it with a Jira screen.
+func TestWorkflowResource_AppScreenRule(t *testing.T) {
 	doc := strings.Replace(string(updateFixture(t)), `"ruleKey":"system:transition-screen"`,
 		`"ruleKey":"app:custom-screen"`, 1)
 	if !strings.Contains(doc, "app:custom-screen") {
 		t.Fatal("fixture has no transition screen to replace")
 	}
-	unmanaged := map[string]interface{}{
+	appRule := map[string]interface{}{
 		"id":         "a1b2c3d4-0000-4000-8000-000000000031",
 		"ruleKey":    "app:custom-screen",
 		"parameters": map[string]interface{}{"screenId": "10050"},
@@ -110,48 +110,65 @@ func TestWorkflowResource_UnmanagedTransitionScreen(t *testing.T) {
 		if diags := state.Get(context.Background(), &m); diags.HasError() {
 			t.Fatalf("state: %v", diags)
 		}
-		if got := stateTransitions(t, m)["31"].ScreenID; got != nil {
-			t.Errorf("transition 31 screen_id = %q, want null", *got)
+		done := stateTransitions(t, m)["31"]
+		if done.ScreenID != nil {
+			t.Errorf("transition 31 screen_id = %q, want null", *done.ScreenID)
+		}
+		want := &workflowRuleValue{RuleKey: "app:custom-screen", Parameters: map[string]string{"screenId": "10050"}}
+		if !reflect.DeepEqual(done.ScreenRule, want) {
+			t.Errorf("transition 31 screen_rule = %+v, want %+v", done.ScreenRule, want)
 		}
 	})
 
-	t.Run("kept with transitions left out", func(t *testing.T) {
-		mock, r, state := newMock(t)
-		plan := updatePlan(t, state, func(m *workflowResourceModel, _ map[string]workflowTransitionValue) map[string]workflowTransitionValue {
-			m.Description = types.StringValue("Changed")
-			return nil
-		})
-		resp := runUpdate(r, state, plan)
-		if resp.Diagnostics.HasError() {
-			t.Fatalf("Update: %v", resp.Diagnostics)
-		}
-		if len(mock.updates) != 1 {
-			t.Fatalf("updates = %d, want 1", len(mock.updates))
-		}
-		if got := sentTransitionScreens(t, mock.updates[0])["31"]; !reflect.DeepEqual(got, unmanaged) {
-			t.Errorf("transition 31 sent screen %v, want %v", got, unmanaged)
-		}
-	})
-
-	for name, screenID := range map[string]*string{"refused without screen_id": nil, "refused with screen_id": strPtr("10060")} {
-		t.Run(name, func(t *testing.T) {
-			mock, r, state := newMock(t)
-			plan := updatePlan(t, state, func(m *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
+	for name, tc := range map[string]struct {
+		edit func(m *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue
+		want map[string]interface{}
+	}{
+		"kept with transitions left out": {
+			edit: func(m *workflowResourceModel, _ map[string]workflowTransitionValue) map[string]workflowTransitionValue {
 				m.Description = types.StringValue("Changed")
+				return nil
+			},
+			want: appRule,
+		},
+		"kept with transitions set": {
+			edit: func(m *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
+				m.Description = types.StringValue("Changed")
+				return tr
+			},
+			want: appRule,
+		},
+		"removed when screen_rule is left out": {
+			edit: func(_ *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
 				done := tr["31"]
-				done.ScreenID = screenID
+				done.ScreenRule = nil
 				tr["31"] = done
 				return tr
-			})
-			resp := runUpdate(r, state, plan)
-			if !resp.Diagnostics.HasError() {
-				t.Fatal("Update succeeded, want an error")
+			},
+			want: nil,
+		},
+		"replaced by a Jira screen": {
+			edit: func(_ *workflowResourceModel, tr map[string]workflowTransitionValue) map[string]workflowTransitionValue {
+				done := tr["31"]
+				done.ScreenRule = nil
+				done.ScreenID = strPtr("10060")
+				tr["31"] = done
+				return tr
+			},
+			want: screenRule("", "10060"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock, r, state := newMock(t)
+			resp := runUpdate(r, state, updatePlan(t, state, tc.edit))
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("Update: %v", resp.Diagnostics)
 			}
-			if got := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(got, `transition "Done" (31), rule app:custom-screen`) {
-				t.Errorf("error = %q, want it to name transition 31 and its rule", got)
+			if len(mock.updates) != 1 {
+				t.Fatalf("updates = %d, want 1", len(mock.updates))
 			}
-			if len(mock.updates) != 0 {
-				t.Errorf("updates = %d, want none", len(mock.updates))
+			if got := sentTransitionScreens(t, mock.updates[0])["31"]; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("transition 31 sent screen %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -2,19 +2,28 @@
 page_title: "atlassian_jira_project_workflow_scheme Resource"
 subcategory: ""
 description: |-
-    Associates a Jira Cloud project with a workflow scheme.
+    Associates a Jira Cloud project with a workflow scheme. Creating the association assigns the scheme directly, which Jira only accepts while the project has no issues; to manage the scheme of a project that has issues, import its association. Changing workflow_scheme_id switches the project to the new scheme in place through Jira's workflow scheme switch, which Jira marks experimental. The switch works whether or not the project has issues, and moves them as status_mappings says.
 ---
 
 # atlassian_jira_project_workflow_scheme (Resource)
 
-Associates a Jira Cloud project with a workflow scheme.
+Associates a Jira Cloud project with a workflow scheme. Creating the association assigns the scheme directly, which Jira only accepts while the project has no issues; to manage the scheme of a project that has issues, import its association. Changing `workflow_scheme_id` switches the project to the new scheme in place through Jira's workflow scheme switch, which Jira marks experimental. The switch works whether or not the project has issues, and moves them as `status_mappings` says.
 
 ## Example Usage
 
 ```terraform
 resource "atlassian_jira_project_workflow_scheme" "example" {
-  project_id        = atlassian_jira_project.example.id
+  project_id         = atlassian_jira_project.example.id
   workflow_scheme_id = atlassian_jira_workflow_scheme.example.id
+
+  # The project's issues of type 10001 that are in status 10100 move to
+  # status 3, because the scheme gives that issue type a workflow without
+  # status 10100. Remove the entry once the switch is applied.
+  status_mappings = [{
+    issue_type_id = "10001"
+    old_status_id = "10100"
+    new_status_id = "3"
+  }]
 }
 ```
 
@@ -24,4 +33,17 @@ resource "atlassian_jira_project_workflow_scheme" "example" {
 ### Required
 
 - `project_id` (String) The ID of the project. Changing this forces recreation of the resource.
-- `workflow_scheme_id` (String) The ID of the workflow scheme to assign. Changing this assigns the new scheme in place. Jira only accepts the change while the project has no issues.
+- `workflow_scheme_id` (String) The ID of the workflow scheme to assign. Changing this switches the project to the new scheme in place, with its issues, and waits for Jira to move them. When the new scheme gives an issue type a workflow without a status its old workflow has, `status_mappings` must say where that issue type's issues in the status go.
+
+### Optional
+
+- `status_mappings` (Attributes Set) Where the issues go when a scheme switch gives their issue type a workflow without their status. Each entry moves the issues of one issue type from a status its old workflow has to one its new workflow has. A switch needs an entry for each such status of each of the project's issue types, even one no issue is in, and fails before Jira changes anything when one is missing. The provider sends only the entries the switch needs, with a warning about the others. Jira does not keep them, so they are not read back or imported, and changing only them changes nothing in Jira. Remove them once the switch is applied: entries left in the configuration apply to any later switch that needs a mapping for the same issue type and status, which then does not stop to ask for one. (see [below for nested schema](#nestedatt--status_mappings))
+
+<a id="nestedatt--status_mappings"></a>
+### Nested Schema for `status_mappings`
+
+Required:
+
+- `issue_type_id` (String) The ID of the issue type whose issues move.
+- `new_status_id` (String) The ID of the status in the issue type's new workflow that the issues move to.
+- `old_status_id` (String) The ID of the status the issues are in, which the issue type's new workflow does not have.

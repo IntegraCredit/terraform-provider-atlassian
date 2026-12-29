@@ -78,7 +78,9 @@ func (d *issueTypeScreenSchemeDataSource) Read(ctx context.Context, req datasour
 
 	name := config.Name.ValueString()
 
-	allValues, err := d.client.GetAllPages(ctx, "/rest/api/3/issuetypescreenscheme")
+	// Jira's queryString is a case-insensitive partial match, so the loop
+	// below still looks for the exact name.
+	allValues, err := d.client.GetAllPages(ctx, "/rest/api/3/issuetypescreenscheme?queryString="+atlassian.QueryEscape(name))
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading issue type screen schemes", err.Error())
 		return

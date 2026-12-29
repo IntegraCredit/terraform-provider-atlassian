@@ -82,13 +82,15 @@ func (d *screenSchemeDataSource) Read(ctx context.Context, req datasource.ReadRe
 		return
 	}
 
-	allValues, err := d.client.GetAllPages(ctx, "/rest/api/3/screenscheme")
+	name := config.Name.ValueString()
+	// Jira's queryString is a case-insensitive partial match, so the loop
+	// below still looks for the exact name.
+	allValues, err := d.client.GetAllPages(ctx, "/rest/api/3/screenscheme?queryString="+atlassian.QueryEscape(name))
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading screen schemes", err.Error())
 		return
 	}
 
-	name := config.Name.ValueString()
 	for _, raw := range allValues {
 		var scheme screenSchemeAPIResponse
 		if err := json.Unmarshal(raw, &scheme); err != nil {

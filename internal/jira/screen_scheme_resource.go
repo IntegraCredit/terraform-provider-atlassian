@@ -228,9 +228,14 @@ func (r *screenSchemeResource) ImportState(ctx context.Context, req resource.Imp
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// findScreenSchemeByID paginates GET /rest/api/3/screenscheme and returns the scheme with the given ID.
+// findScreenSchemeByID reads the screen scheme with the given ID through GET
+// /rest/api/3/screenscheme, filtered to that ID. An ID that is not a number,
+// which Jira's filter refuses, is not found.
 func (r *screenSchemeResource) findScreenSchemeByID(ctx context.Context, id string) (*screenSchemeAPIResponse, bool, error) {
-	allValues, err := r.client.GetAllPages(ctx, "/rest/api/3/screenscheme")
+	if !numericIDPattern.MatchString(id) {
+		return nil, false, nil
+	}
+	allValues, err := r.client.GetAllPages(ctx, "/rest/api/3/screenscheme?id="+id)
 	if err != nil {
 		return nil, false, err
 	}

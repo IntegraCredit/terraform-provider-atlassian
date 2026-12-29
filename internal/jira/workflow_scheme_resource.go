@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -15,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/lbajsarowicz/terraform-provider-atlassian/internal/atlassian"
 )
@@ -108,34 +110,15 @@ func (r *workflowSchemeResource) Schema(_ context.Context, _ resource.SchemaRequ
 					mapplanmodifier.UseStateForUnknown(),
 				},
 			},
-			"status_mappings": schema.SetNestedAttribute{
-				Description: "Where the issues go when a change takes their status away from their " +
-					"issue type. Each entry moves the issues of one issue type from a status its old " +
-					"workflow has to one its new workflow has. Jira only needs them for a change that " +
-					"removes statuses an issue type's workflow had, and the provider sends only the " +
-					"mappings Jira asks for, with a warning about the others. Jira does not keep them, so " +
-					"they are not read back or imported, and changing only them changes nothing in Jira. " +
-					"Remove them once the change is applied: entries left in the configuration apply to any " +
-					"later change that needs a mapping for the same issue type and status, which then does " +
-					"not stop to ask for one.",
-				Optional: true,
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"issue_type_id": schema.StringAttribute{
-							Description: "The ID of the issue type whose issues move.",
-							Required:    true,
-						},
-						"old_status_id": schema.StringAttribute{
-							Description: "The ID of the status the issues are in, which the issue type's new workflow does not have.",
-							Required:    true,
-						},
-						"new_status_id": schema.StringAttribute{
-							Description: "The ID of the status in the issue type's new workflow that the issues move to.",
-							Required:    true,
-						},
-					},
-				},
-			},
+			"status_mappings": issueTypeStatusMappingsAttribute("Where the issues go when a change takes their " +
+				"status away from their issue type. Each entry moves the issues of one issue type from a status " +
+				"its old workflow has to one its new workflow has. Jira only needs them for a change that " +
+				"removes statuses an issue type's workflow had, and the provider sends only the " +
+				"mappings Jira asks for, with a warning about the others. Jira does not keep them, so " +
+				"they are not read back or imported, and changing only them changes nothing in Jira. " +
+				"Remove them once the change is applied: entries left in the configuration apply to any " +
+				"later change that needs a mapping for the same issue type and status, which then does " +
+				"not stop to ask for one."),
 		},
 	}
 }
@@ -144,10 +127,44 @@ func (r *workflowSchemeResource) Schema(_ context.Context, _ resource.SchemaRequ
 // issue type. It skips values not known at plan; Terraform calls it again at
 // apply, when they are known, before Update.
 func (r *workflowSchemeResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	resp.Diagnostics.Append(validateIssueTypeStatusMappings(ctx, req.Config)...)
+}
+
+// issueTypeStatusMappingsAttribute is a status_mappings attribute whose
+// entries each move the issues of one issue type, for a change that gives
+// issue types new workflows.
+func issueTypeStatusMappingsAttribute(description string) schema.SetNestedAttribute {
+	return schema.SetNestedAttribute{
+		Description: description,
+		Optional:    true,
+		NestedObject: schema.NestedAttributeObject{
+			Attributes: map[string]schema.Attribute{
+				"issue_type_id": schema.StringAttribute{
+					Description: "The ID of the issue type whose issues move.",
+					Required:    true,
+				},
+				"old_status_id": schema.StringAttribute{
+					Description: "The ID of the status the issues are in, which the issue type's new workflow does not have.",
+					Required:    true,
+				},
+				"new_status_id": schema.StringAttribute{
+					Description: "The ID of the status in the issue type's new workflow that the issues move to.",
+					Required:    true,
+				},
+			},
+		},
+	}
+}
+
+// validateIssueTypeStatusMappings refuses two entries of an
+// issueTypeStatusMappingsAttribute for the same status of the same issue
+// type. It skips values not known at plan.
+func validateIssueTypeStatusMappings(ctx context.Context, config tfsdk.Config) diag.Diagnostics {
+	var diags diag.Diagnostics
 	var mappings types.Set
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_mappings"), &mappings)...)
-	if resp.Diagnostics.HasError() || mappings.IsNull() || mappings.IsUnknown() {
-		return
+	diags.Append(config.GetAttribute(ctx, path.Root("status_mappings"), &mappings)...)
+	if diags.HasError() || mappings.IsNull() || mappings.IsUnknown() {
+		return diags
 	}
 	seen := map[[2]string]bool{}
 	for _, element := range mappings.Elements() {
@@ -163,12 +180,13 @@ func (r *workflowSchemeResource) ValidateConfig(ctx context.Context, req resourc
 		}
 		key := [2]string{issueType, oldStatus}
 		if seen[key] {
-			resp.Diagnostics.AddAttributeError(path.Root("status_mappings"), "Duplicate status mapping",
+			diags.AddAttributeError(path.Root("status_mappings"), "Duplicate status mapping",
 				fmt.Sprintf("status_mappings moves the issues of issue type %s in status %s more than once. "+
 					"Keep one entry for them.", issueType, oldStatus))
 		}
 		seen[key] = true
 	}
+	return diags
 }
 
 // knownString returns the value of a known string attribute.

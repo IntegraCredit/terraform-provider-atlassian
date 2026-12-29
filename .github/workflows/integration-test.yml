@@ -24,16 +24,19 @@ jobs:
         include:
           - name: Jira Core
             package: ./internal/jira/...
-            pattern: "^TestIntegration(Group|IssueType[^S]|CustomField|Screen[^S])"
+            pattern: "^TestIntegration(Group|IssueType[^S]|CustomField|Screen[^S]|Priority[^S]|Resolution|IssueLinkType)"
           - name: Jira Schemes
             package: ./internal/jira/...
-            pattern: "^TestIntegration(ScreenScheme|IssueTypeScheme|IssueTypeScreenScheme|PermissionScheme|FieldScheme|Status)"
+            pattern: "^TestIntegration(ScreenScheme|IssueTypeScheme|IssueTypeScreenScheme|PermissionScheme|FieldScheme|Status|PriorityScheme)"
           - name: Jira Projects
             package: ./internal/jira/...
             pattern: "^TestIntegration(Project|DataSource|_preflight)"
           - name: Jira Workflows
             package: ./internal/jira/...
             pattern: "^TestIntegrationWorkflow"
+          - name: Jira Automation
+            package: ./internal/jira/...
+            pattern: "^TestIntegrationAutomation"
           - name: Confluence
             package: ./internal/confluence/...
             pattern: "^TestIntegration"

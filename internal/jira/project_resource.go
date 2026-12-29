@@ -158,8 +158,7 @@ func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest
 		AssigneeType:   plan.AssigneeType.ValueString(),
 	}
 
-	var result jiraProjectAPIResponse
-	err := r.client.Post(ctx, "/rest/api/3/project", body, &result)
+	result, err := createProject(ctx, r.client, body)
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating project", err.Error())
 		return

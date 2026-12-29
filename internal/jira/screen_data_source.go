@@ -110,7 +110,10 @@ func (d *screenDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 	maxResults := 100
 
 	for {
-		apiPath := fmt.Sprintf("/rest/api/3/screens?maxResults=%d&startAt=%d", maxResults, startAt)
+		// Jira's queryString is a case-insensitive partial match, so the
+		// loop below still looks for the exact name.
+		apiPath := fmt.Sprintf("/rest/api/3/screens?queryString=%s&maxResults=%d&startAt=%d",
+			atlassian.QueryEscape(name), maxResults, startAt)
 
 		var page struct {
 			Values  []json.RawMessage `json:"values"`
