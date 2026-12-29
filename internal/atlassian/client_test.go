@@ -657,6 +657,9 @@ const migrationConflictBody = `{"errorMessages":["An existing migration is curre
 // project's workflow scheme switch, while another task runs on the site.
 const taskConflictBody = `{"errorMessages":["Another task is currently running, please try again later."],"errors":{"conflictingTaskId":"11977"}}`
 
+// unnamedTaskConflictBody is the same 409 without the running task's ID.
+const unnamedTaskConflictBody = `{"errorMessages":["Another task is currently running, please try again later."],"errors":{}}`
+
 // conflictServer answers 409 with conflictBody to the first conflicts
 // requests and 200 to the rest. It checks that every request carries
 // wantBody, and counts the requests.
@@ -687,10 +690,11 @@ func conflictServer(t *testing.T, conflictBody string, conflicts int32, wantBody
 }
 
 // TestLockConflictRetry retries Jira's 409 "Failed to acquire lock", its 409
-// for a migration in progress and its 409 for another task running, whatever
-// the method, a POST or PATCH included, and returns the response of the retry.
+// for a migration in progress and its 409 for another task running that does
+// not name the task, whatever the method, a POST or PATCH included, and
+// returns the response of the retry.
 func TestLockConflictRetry(t *testing.T) {
-	bodies := map[string]string{"lock": lockConflictBody, "migration": migrationConflictBody, "task": taskConflictBody}
+	bodies := map[string]string{"lock": lockConflictBody, "migration": migrationConflictBody, "task": unnamedTaskConflictBody}
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
 		for name, body := range bodies {
 			t.Run(method+" "+name, func(t *testing.T) {

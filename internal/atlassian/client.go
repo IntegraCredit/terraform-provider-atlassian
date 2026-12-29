@@ -23,6 +23,11 @@ const (
 	baseDelay            = 1 * time.Second
 	maxRetryDelay        = 30 * time.Second
 	maxRetryAfterSeconds = 60
+	// maxConflictTasks is how many tasks named by Jira's 409s Do waits for
+	// before it goes back to its usual retries. Terraform changes 10
+	// resources at once by default, so a request can find 9 others' tasks
+	// ahead of it.
+	maxConflictTasks = 10
 )
 
 // lockConflictMessages are the error messages of Jira's 409s for a change
@@ -237,33 +242,41 @@ func idempotentMethod(method string) bool {
 }
 
 // lockConflict reports whether resp is one of Jira's 409s for a change that
-// waits on another, as lockConflictMessages lists them. It reads the body of a 409 and puts a copy back, so the caller can still
-// read Jira's message.
-func lockConflict(resp *http.Response) bool {
+// waits on another, as lockConflictMessages lists them. It also returns the ID
+// of the task the change waits on, or "" when Jira does not name one. It reads
+// the body of a 409 and puts a copy back, so the caller can still read Jira's
+// message.
+func lockConflict(resp *http.Response) (conflict bool, taskID string) {
 	if resp.StatusCode != http.StatusConflict {
-		return false
+		return false, ""
 	}
 	raw, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	if err != nil {
-		return false
+		return false, ""
 	}
 
 	var jiraError struct {
-		ErrorMessages []string `json:"errorMessages"`
+		ErrorMessages []string        `json:"errorMessages"`
+		Errors        json.RawMessage `json:"errors"`
 	}
 	if err := json.Unmarshal(raw, &jiraError); err != nil {
-		return false
+		return false, ""
 	}
 	for _, message := range jiraError.ErrorMessages {
-		for _, conflict := range lockConflictMessages {
-			if strings.Contains(message, conflict) {
-				return true
+		for _, known := range lockConflictMessages {
+			if strings.Contains(message, known) {
+				var details struct {
+					ConflictingTaskID string `json:"conflictingTaskId"`
+				}
+				// Without a task ID that can be read, Do backs off instead.
+				_ = json.Unmarshal(jiraError.Errors, &details)
+				return true, details.ConflictingTaskID
 			}
 		}
 	}
-	return false
+	return false, ""
 }
 
 // droppedConnection reports whether err means the connection broke while
@@ -283,9 +296,12 @@ func droppedConnection(err error) bool {
 // applied a POST or PATCH before it failed, and sending it again could, for
 // example, create something twice. For any other request, Do returns the
 // server error's response. When an idempotent request still gets a server
-// error on its last attempt, Do returns a *ServerError. It retries Jira's 409 for a change that waits on
-// another, such as "Failed to acquire lock", whatever its method, because
-// Jira applied nothing; after the last retry it returns that 409's response.
+// error on its last attempt, Do returns a *ServerError. It retries Jira's 409
+// for a change that waits on another, such as "Failed to acquire lock",
+// whatever its method, because Jira applied nothing; after the last retry it
+// returns that 409's response. When the 409 names the task it waits on, Do
+// waits for that task to end, as long as WaitForTask would, before it sends
+// the request again, and does not count that as a retry.
 // Any other 409 is returned at once. It retries a dropped connection, while
 // sending the request or reading the response, for an idempotent request
 // only, for the same reason as a server error; to see a drop while the
@@ -309,6 +325,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 	if body != nil {
 		bodyReader = bytes.NewReader(body)
 	}
+
+	// The tasks named by 409s that Do has waited for.
+	waitedTasks := map[string]bool{}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		// Reset body reader position for retries
@@ -360,8 +379,23 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, opts 
 			continue
 		}
 
-		// Lock conflict — retry any request with exponential backoff
-		if lockConflict(resp) && attempt < maxRetries {
+		// Lock conflict — retry any request, once the task Jira names has
+		// ended, or else with exponential backoff
+		conflict, taskID := lockConflict(resp)
+		if conflict && taskID != "" && !waitedTasks[taskID] && len(waitedTasks) < maxConflictTasks {
+			waitedTasks[taskID] = true
+			// How the other task ended does not matter here. When it cannot
+			// be read or does not end in time, the usual retries follow.
+			_, err := c.waitForTaskEnd(ctx, taskID)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err == nil {
+				attempt--
+				continue
+			}
+		}
+		if conflict && attempt < maxRetries {
 			_ = resp.Body.Close()
 			if err := sleepWithContext(ctx, backoff(attempt)); err != nil {
 				return nil, err
