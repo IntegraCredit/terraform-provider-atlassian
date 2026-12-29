@@ -97,7 +97,7 @@ func TestFindByIDFiltersByID(t *testing.T) {
 // scheme and an issue type screen scheme up by name through Jira's
 // queryString filter, rather than through every page of them.
 func TestDataSourcesFilterByName(t *testing.T) {
-	const name = "DEV: Kanban Epic Screen"
+	const name = "Example: Gadget Screen"
 	dataSources := map[string]func(*atlassian.Client) datasource.DataSource{
 		"screen":                   func(c *atlassian.Client) datasource.DataSource { return &screenDataSource{client: c} },
 		"screen scheme":            func(c *atlassian.Client) datasource.DataSource { return &screenSchemeDataSource{client: c} },
